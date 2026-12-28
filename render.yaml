@@ -1,0 +1,20 @@
+services:
+  - type: web
+    name: onchatt-api
+    runtime: docker
+    rootDir: backend
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /api/health
+    envVars:
+      - key: ONCHATT_ENV
+        value: "production"
+      - key: ONCHATT_JWT_SECRET
+        generateValue: true
+      - key: ONCHATT_DATABASE_URL
+        fromDatabase:
+          name: onchatt-db
+          property: connectionString
+
+databases:
+  - name: onchatt-db
+    plan: free

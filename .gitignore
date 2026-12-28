@@ -1,0 +1,12 @@
+.env
+backend/.env
+**/__pycache__/
+**/node_modules/
+.expo/
+mobile/dist/
+mobile/android/.gradle/
+mobile/android/app/build/
+backend/onchatt.db*
+backend/media/videos/*.mp4
+backend/media/uploads/dummy_*
+*.log
