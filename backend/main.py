@@ -1169,9 +1169,9 @@ def request_email_otp(payload: EmailOtpRequest):
              hash_otp(code), expires_at, now),
         )
 
-    send_email_otp(email, code)
+    emailed = send_email_otp(email, code)
     response = {"sent": True, "purpose": payload.purpose}
-    if os.environ.get("ONCHATT_TESTING") == "1":
+    if not emailed or os.environ.get("ONCHATT_TESTING") == "1":
         response["dev_code"] = code
     return response
 

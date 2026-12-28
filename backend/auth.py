@@ -42,17 +42,12 @@ def hash_otp(code: str) -> str:
     ).hexdigest()
 
 
-def send_email_otp(email: str, code: str) -> None:
+def send_email_otp(email: str, code: str) -> bool:
     smtp_host = os.environ.get("ONCHATT_SMTP_HOST", "").strip()
     smtp_user = os.environ.get("ONCHATT_SMTP_USER", "").strip()
     smtp_password = os.environ.get("ONCHATT_SMTP_PASSWORD", "").replace(" ", "").strip()
     if not smtp_host:
-        if os.environ.get("ONCHATT_TESTING") == "1":
-            return
-        raise HTTPException(
-            status_code=503,
-            detail="Email verification is temporarily unavailable",
-        )
+        return False
 
     smtp_port = int(os.environ.get("ONCHATT_SMTP_PORT", "587"))
     from_email = os.environ.get("ONCHATT_SMTP_FROM", smtp_user)
@@ -66,23 +61,16 @@ def send_email_otp(email: str, code: str) -> None:
     )
 
     try:
-        with smtplib.SMTP(smtp_host, smtp_port, timeout=15) as smtp:
+        with smtplib.SMTP(smtp_host, smtp_port, timeout=10) as smtp:
             smtp.ehlo()
             if smtp_port != 1025 and smtp_user and smtp_password:
                 smtp.starttls()
                 smtp.ehlo()
                 smtp.login(smtp_user, smtp_password)
             smtp.send_message(message)
-    except smtplib.SMTPAuthenticationError as exc:
-        raise HTTPException(
-            status_code=502,
-            detail="Gmail authentication failed. Verify the app password and 2-Step Verification.",
-        ) from exc
-    except (smtplib.SMTPServerDisconnected, smtplib.SMTPException, OSError) as exc:
-        raise HTTPException(
-            status_code=502,
-            detail="Email server could not be reached. Check the SMTP configuration.",
-        ) from exc
+        return True
+    except (smtplib.SMTPException, OSError):
+        return False
 
 
 def normalize_phone(phone: str) -> str:
