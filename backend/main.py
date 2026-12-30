@@ -1934,7 +1934,7 @@ def get_profile(user_id: str):
 
 
 @app.put("/api/profile/{user_id}")
-def update_profile(
+async def update_profile(
     user_id: str,
     payload: ProfileUpdate,
     current_user: dict = Depends(require_user),
@@ -2013,6 +2013,21 @@ def update_profile(
     item["avatar_url"] = item.get("avatar_url") or ""
     item["banner_url"] = item.get("banner_url") or ""
     item["color"] = item.get("color") or "#1D9BF0"
+    await broadcast_ws({
+        "type": "profile_updated",
+        "user": {
+            "id": user_id,
+            "name": item["name"],
+            "handle": item["handle"],
+            "bio": item["bio"],
+            "link": item["link"],
+            "role": item["role"],
+            "verified": item["verified"],
+            "avatar_url": item["avatar_url"],
+            "banner_url": item["banner_url"],
+            "color": item["color"],
+        },
+    })
     return item
 
 
@@ -2548,44 +2563,44 @@ def query_feed_posts(
     """Query community, following, video, or author-scoped feed posts together with comments."""
     limit = max(1, min(limit, 800))
     offset = max(0, offset)
-    order_sql = "ORDER BY id DESC"
+    order_sql = "ORDER BY fp.id DESC"
     if sort == "top":
-        order_sql = "ORDER BY likes DESC, id DESC"
+        order_sql = "ORDER BY fp.likes DESC, fp.id DESC"
     elif sort == "recent":
-        order_sql = "ORDER BY created_at DESC, id DESC"
+        order_sql = "ORDER BY fp.created_at DESC, fp.id DESC"
 
     conditions = []
     params = []
     if not include_deleted:
-        conditions.append("deleted_at IS NULL")
+        conditions.append("fp.deleted_at IS NULL")
     if not include_archived:
-        conditions.append("archived_at IS NULL")
+        conditions.append("fp.archived_at IS NULL")
     if mode == "video":
-        conditions.append("media_type='video'")
+        conditions.append("fp.media_type='video'")
     elif media_type in ("image", "video"):
-        conditions.append("media_type=?")
+        conditions.append("fp.media_type=?")
         params.append(media_type)
     if mode == "following" and viewer_id:
         conditions.append(
-            "LOWER(author_id) IN (SELECT LOWER(target_id) FROM follows WHERE LOWER(follower_id)=LOWER(?))"
+            "LOWER(fp.author_id) IN (SELECT LOWER(target_id) FROM follows WHERE LOWER(follower_id)=LOWER(?))"
         )
         params.append(viewer_id.strip())
     if before_id is not None and before_id > 0:
-        conditions.append("id < ?")
+        conditions.append("fp.id < ?")
         params.append(before_id)
     if viewer_id:
         conditions.append(
-            "NOT EXISTS (SELECT 1 FROM reports r WHERE r.entity_type='post' AND r.entity_id = CAST(feed_posts.id AS TEXT) AND LOWER(r.reporter_id) = LOWER(?))"
+            "NOT EXISTS (SELECT 1 FROM reports r WHERE r.entity_type='post' AND r.entity_id = CAST(fp.id AS TEXT) AND LOWER(r.reporter_id) = LOWER(?))"
         )
         params.append(viewer_id.strip())
     if author_id and author_handle:
-        conditions.append("(LOWER(author_id)=LOWER(?) OR (author_id='' AND LOWER(handle)=LOWER(?)))")
+        conditions.append("(LOWER(fp.author_id)=LOWER(?) OR (fp.author_id='' AND LOWER(fp.handle)=LOWER(?)))")
         params.extend([author_id.strip(), author_handle.strip()])
     elif author_id:
-        conditions.append("LOWER(author_id)=LOWER(?)")
+        conditions.append("LOWER(fp.author_id)=LOWER(?)")
         params.append(author_id.strip())
     elif author_handle:
-        conditions.append("LOWER(handle)=LOWER(?)")
+        conditions.append("LOWER(fp.handle)=LOWER(?)")
         params.append(author_handle.strip())
 
     where_sql = f"WHERE {' AND '.join(conditions)}" if conditions else ""
@@ -2593,9 +2608,16 @@ def query_feed_posts(
 
     with connect_db() as db:
         rows = db.execute(
-            f"""SELECT id,author_id,name,handle,time,meme_url,media_type,caption,likes,comments,category,created_at,
-                      location,alt_text,edited_at,archived_at,deleted_at,pinned_at,hide_like_count,comments_disabled
-                FROM feed_posts
+            f"""SELECT fp.id,fp.author_id,
+                       COALESCE(NULLIF(u.name,''), fp.name) AS name,
+                       COALESCE(NULLIF(u.handle,''), fp.handle) AS handle,
+                       COALESCE(u.avatar_url, '') AS avatar_url,
+                       COALESCE(NULLIF(u.color,''), '#1D9BF0') AS author_color,
+                       COALESCE(u.verified, 0) AS author_verified,
+                       fp.time,fp.meme_url,fp.media_type,fp.caption,fp.likes,fp.comments,fp.category,fp.created_at,
+                       fp.location,fp.alt_text,fp.edited_at,fp.archived_at,fp.deleted_at,fp.pinned_at,fp.hide_like_count,fp.comments_disabled
+                FROM feed_posts fp
+                LEFT JOIN users u ON LOWER(u.id)=LOWER(fp.author_id)
                 {where_sql}
                 {order_sql} LIMIT ? OFFSET ?""",
             params,
@@ -2787,6 +2809,9 @@ def _serialize_post_row(
         or re.sub(r"[^a-z0-9_]", "", (row["handle"] or "").lstrip("@").lower()),
         "name": row["name"],
         "handle": row["handle"],
+        "avatar_url": row["avatar_url"] if "avatar_url" in row.keys() and row["avatar_url"] else "",
+        "author_color": row["author_color"] if "author_color" in row.keys() and row["author_color"] else "#1D9BF0",
+        "author_verified": bool(row["author_verified"]) if "author_verified" in row.keys() else False,
         "time": row["time"],
         "created_at": row["created_at"] or utc_now_iso(),
         "meme": media[0]["url"] if media else row["meme_url"],
@@ -2811,10 +2836,18 @@ def _serialize_post_row(
 
 def _load_post_with_media(db: sqlite3.Connection, post_id: int) -> Optional[dict]:
     row = db.execute(
-        """SELECT id,author_id,name,handle,time,meme_url,media_type,caption,likes,comments,
-                  category,created_at,location,alt_text,edited_at,archived_at,deleted_at,pinned_at,
-                  hide_like_count,comments_disabled
-           FROM feed_posts WHERE id=?""",
+        """SELECT fp.id,fp.author_id,
+                  COALESCE(NULLIF(u.name,''), fp.name) AS name,
+                  COALESCE(NULLIF(u.handle,''), fp.handle) AS handle,
+                  COALESCE(u.avatar_url, '') AS avatar_url,
+                  COALESCE(NULLIF(u.color,''), '#1D9BF0') AS author_color,
+                  COALESCE(u.verified, 0) AS author_verified,
+                  fp.time,fp.meme_url,fp.media_type,fp.caption,fp.likes,fp.comments,
+                  fp.category,fp.created_at,fp.location,fp.alt_text,fp.edited_at,fp.archived_at,fp.deleted_at,fp.pinned_at,
+                  fp.hide_like_count,fp.comments_disabled
+           FROM feed_posts fp
+           LEFT JOIN users u ON LOWER(u.id)=LOWER(fp.author_id)
+           WHERE fp.id=?""",
         (post_id,),
     ).fetchone()
     if not row:

@@ -38,7 +38,12 @@ def list_community_feed(
     with connect_db() as db:
         _ensure_comments_table(db)
         rows = db.execute(
-            """SELECT p.id, p.community_id, p.author_id, p.author_name, p.author_handle,
+            """SELECT p.id, p.community_id, p.author_id,
+                      COALESCE(NULLIF(u.name,''), p.author_name) AS author_name,
+                      COALESCE(NULLIF(u.handle,''), p.author_handle) AS author_handle,
+                      COALESCE(u.avatar_url, '') AS avatar_url,
+                      COALESCE(NULLIF(u.color,''), '#1D9BF0') AS author_color,
+                      COALESCE(u.verified, 0) AS author_verified,
                       p.author_role, p.kind, p.text, p.media_url, p.media_type, p.likes,
                       p.created_at,
                       c.name AS community_name, c.category AS community_category,
@@ -46,6 +51,7 @@ def list_community_feed(
                       (SELECT COUNT(*) FROM community_post_comments cm WHERE cm.post_id = p.id) AS comments_count
                FROM community_posts p
                LEFT JOIN communities c ON c.id = p.community_id
+               LEFT JOIN users u ON LOWER(u.id) = LOWER(p.author_id)
                WHERE NOT EXISTS (
                    SELECT 1 FROM reports r
                    WHERE r.entity_type = 'community_post'
@@ -67,6 +73,9 @@ def list_community_feed(
                 "author_id": r["author_id"],
                 "author_name": r["author_name"],
                 "author_handle": r["author_handle"],
+                "avatar_url": r["avatar_url"] or "",
+                "author_color": r["author_color"] or "#1D9BF0",
+                "author_verified": bool(r["author_verified"]),
                 "author_role": r["author_role"] or "Member",
                 "kind": r["kind"] or "Update",
                 "text": r["text"],
