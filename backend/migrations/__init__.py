@@ -227,6 +227,14 @@ def mig_0007_posts_v2(db, using_postgres: bool) -> None:
     )
 
 
+def mig_0008_realtime_chat_and_seen(db, using_postgres: bool) -> None:
+    _add_column_if_missing(db, using_postgres, "users", "last_seen", "TEXT NOT NULL DEFAULT ''", "TEXT NOT NULL DEFAULT ''")
+    _add_column_if_missing(db, using_postgres, "messages", "seen", "INTEGER NOT NULL DEFAULT 0", "INTEGER NOT NULL DEFAULT 0")
+    _add_column_if_missing(db, using_postgres, "messages", "seen_at", "TEXT NULL", "TEXT NULL")
+    db.execute("CREATE INDEX IF NOT EXISTS idx_messages_unread ON messages(conversation_id, seen)")
+    db.execute("CREATE INDEX IF NOT EXISTS idx_reports_entity_reporter ON reports(entity_type, entity_id, reporter_id)")
+
+
 MIGRATIONS: List[Tuple[str, Callable]] = [
     ("0001_core_columns_and_indexes", mig_0001_core_columns_and_indexes),
     ("0002_sessions_and_security", mig_0002_sessions_and_security),
@@ -235,6 +243,7 @@ MIGRATIONS: List[Tuple[str, Callable]] = [
     ("0005_hashtags", mig_0005_hashtags),
     ("0006_follow_requests", mig_0006_follow_requests),
     ("0007_posts_v2", mig_0007_posts_v2),
+    ("0008_realtime_chat_and_seen", mig_0008_realtime_chat_and_seen),
 ]
 
 

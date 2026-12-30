@@ -191,7 +191,8 @@ CREATE TABLE IF NOT EXISTS users (
     specialty TEXT NOT NULL DEFAULT '',
     avatar_url TEXT NOT NULL DEFAULT '',
     banner_url TEXT NOT NULL DEFAULT '',
-    public_key TEXT NOT NULL DEFAULT ''
+    public_key TEXT NOT NULL DEFAULT '',
+    last_seen TEXT NOT NULL DEFAULT ''
 );
 
 CREATE TABLE IF NOT EXISTS auth_accounts (
@@ -284,7 +285,9 @@ CREATE TABLE IF NOT EXISTS messages (
     reply_to_text TEXT NULL,
     reply_to_sender TEXT NULL,
     reaction TEXT NULL,
-    created_at TEXT NOT NULL
+    created_at TEXT NOT NULL,
+    seen INTEGER NOT NULL DEFAULT 0,
+    seen_at TEXT NULL
 );
 
 CREATE TABLE IF NOT EXISTS feed_posts (

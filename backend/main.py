@@ -18,7 +18,7 @@ from pydantic import BaseModel, Field, field_validator
 
 from db import USING_POSTGRES, connect_db as database_connect, init_postgres
 from auth import hash_password, verify_password, normalize_phone, create_access_token, require_user, decode_access_token, get_current_user, otp_code, hash_otp, send_email_otp
-from services.ws import connections, broadcast_ws, send_to_users
+from services.ws import connections, broadcast_ws, send_to_users, is_user_online
 from services.notifications import create_notification
 from services.ratelimit import rate_limit_middleware
 from routers.health import router as health_router
@@ -51,6 +51,9 @@ ALLOWED_VIDEO_EXTS = {
     ".mp4": "video/mp4",
     ".webm": "video/webm",
     ".mov": "video/quicktime",
+    ".m4v": "video/x-m4v",
+    ".3gp": "video/3gpp",
+    ".mkv": "video/x-matroska",
 }
 MAX_IMAGE_BYTES = 10 * 1024 * 1024
 MAX_VIDEO_BYTES = 150 * 1024 * 1024  # Up to ~5 min HD video
@@ -124,7 +127,7 @@ def infer_media_type(url: Optional[str], declared: Optional[str] = None) -> str:
         return declared
     if url:
         lower = url.lower().split("?")[0]
-        if lower.endswith((".mp4", ".webm", ".mov")) or "/videos/" in lower:
+        if lower.endswith((".mp4", ".webm", ".mov", ".m4v", ".3gp", ".mkv")) or "/videos/" in lower:
             return "video"
     return "image"
 
@@ -166,9 +169,9 @@ def verify_magic_bytes(header: bytes, ext: str) -> bool:
         return len(header) >= 6 and header[:6] in (b"GIF87a", b"GIF89a")
     if ext == ".webp":
         return len(header) >= 12 and header[:4] == b"RIFF" and header[8:12] == b"WEBP"
-    if ext in (".mp4", ".mov"):
-        return len(header) >= 8 and header[4:8] == b"ftyp"
-    if ext == ".webm":
+    if ext in (".mp4", ".mov", ".m4v", ".3gp"):
+        return len(header) >= 8 and (header[4:8] == b"ftyp" or header[4:8] == b"moov" or header[4:8] == b"wide" or header[4:8] == b"mdat")
+    if ext in (".webm", ".mkv"):
         return len(header) >= 4 and header[:4] == b"\x1a\x45\xdf\xa3"
     return False
 
@@ -405,6 +408,9 @@ def init_db() -> None:
         ensure_column(db, "messages", "reply_to_text", "TEXT NULL")
         ensure_column(db, "messages", "reply_to_sender", "TEXT NULL")
         ensure_column(db, "messages", "reaction", "TEXT NULL")
+        ensure_column(db, "messages", "seen", "INTEGER NOT NULL DEFAULT 0")
+        ensure_column(db, "messages", "seen_at", "TEXT NULL")
+        ensure_column(db, "users", "last_seen", "TEXT NOT NULL DEFAULT ''")
         ensure_column(db, "feed_posts", "author_id", "TEXT NOT NULL DEFAULT ''")
         ensure_column(db, "feed_posts", "media_type", "TEXT NOT NULL DEFAULT 'image'")
         ensure_column(db, "feed_posts", "category", "TEXT NOT NULL DEFAULT 'Image'")
@@ -1177,8 +1183,9 @@ def request_email_otp(payload: EmailOtpRequest):
 
 
 @app.post("/api/auth/email/verify")
-def verify_email_otp(payload: EmailOtpVerify):
+async def verify_email_otp(payload: EmailOtpVerify):
     email = payload.email.strip().lower()
+    is_new_signup = False
     with connect_db() as db:
         otp_row = db.execute(
             "SELECT email,phone,name,purpose,code_hash,expires_at,attempts "
@@ -1247,6 +1254,7 @@ def verify_email_otp(payload: EmailOtpVerify):
                    VALUES (?,?,?,?,?,?,?,?)""",
                 (user_id, phone, email, "", "email", 0, now, now),
             )
+            is_new_signup = True
         else:
             if not account:
                 db.execute("DELETE FROM auth_email_otps WHERE email=?", (email,))
@@ -1269,6 +1277,30 @@ def verify_email_otp(payload: EmailOtpVerify):
     user_data = dict(user)
     user_data["phone"] = account_phone.get("phone") or ""
     user_data["mobile_verified"] = bool(account_phone.get("mobile_verified", 0))
+    if is_new_signup:
+        await broadcast_ws({
+            "type": "user_created",
+            "user": {
+                "id": user_data["id"],
+                "name": user_data["name"],
+                "handle": user_data["handle"],
+                "status": "Online",
+                "color": user_data.get("color") or "#1D9BF0",
+                "avatar": user_data.get("avatar") or user_data["name"][:2].upper(),
+                "avatar_url": user_data.get("avatar_url") or "",
+                "banner_url": user_data.get("banner_url") or "",
+                "bio": user_data.get("bio") or "",
+                "role": user_data.get("role") or "Member",
+                "verified": bool(user_data.get("verified")),
+                "specialty": user_data.get("specialty") or "",
+                "followers_count": 0,
+                "following_count": 0,
+                "posts_count": 0,
+                "unread": 0,
+                "is_following": False,
+                "follows_viewer": False,
+            },
+        })
     return {
         "access_token": token,
         "token_type": "bearer",
@@ -1277,7 +1309,7 @@ def verify_email_otp(payload: EmailOtpVerify):
 
 
 @app.post("/api/auth/register", status_code=201)
-def register(payload: RegisterRequest):
+async def register(payload: RegisterRequest):
     phone = normalize_phone(payload.phone)
     name = payload.name.strip()
     user_id = f"user-{uuid.uuid4().hex[:16]}"
@@ -1314,6 +1346,29 @@ def register(payload: RegisterRequest):
         )
 
     token = create_access_token(user_id, phone)
+    await broadcast_ws({
+        "type": "user_created",
+        "user": {
+            "id": user_id,
+            "name": name,
+            "handle": handle,
+            "status": "Online",
+            "color": "#1D9BF0",
+            "avatar": name[:2].upper(),
+            "avatar_url": "",
+            "banner_url": "",
+            "bio": "",
+            "role": "Member",
+            "verified": False,
+            "specialty": "",
+            "followers_count": 0,
+            "following_count": 0,
+            "posts_count": 0,
+            "unread": 0,
+            "is_following": False,
+            "follows_viewer": False,
+        },
+    })
     return {
         "access_token": token,
         "token_type": "bearer",
@@ -1407,17 +1462,26 @@ async def upload_media(
 ):
     original_name = file.filename or "upload"
     ext = Path(original_name).suffix.lower()
+    content_type = (file.content_type or "").lower()
+
+    if not ext:
+        if content_type.startswith("video/"):
+            ext = ".mp4"
+        elif content_type.startswith("image/"):
+            ext = ".png" if "png" in content_type else ".webp" if "webp" in content_type else ".jpg"
 
     if ext in ALLOWED_IMAGE_EXTS:
         media_type = "image"
         max_bytes = MAX_IMAGE_BYTES
-    elif ext in ALLOWED_VIDEO_EXTS:
+    elif ext in ALLOWED_VIDEO_EXTS or content_type.startswith("video/"):
         media_type = "video"
         max_bytes = MAX_VIDEO_BYTES
+        if ext not in ALLOWED_VIDEO_EXTS:
+            ext = ".mp4"
     else:
         raise HTTPException(
             status_code=400,
-            detail="Unsupported media format. Allowed: JPG, PNG, WEBP, GIF, MP4, WEBM, MOV.",
+            detail="Unsupported media format. Allowed: JPG, PNG, WEBP, GIF, MP4, WEBM, MOV, M4V, 3GP, MKV.",
         )
 
     chunks = []
@@ -1445,12 +1509,16 @@ async def upload_media(
             or (media_type == "video" and detected_ext in ALLOWED_VIDEO_EXTS)
         ):
             ext = detected_ext
+        elif media_type == "video" and (content_type.startswith("video/") or ext in ALLOWED_VIDEO_EXTS):
+            # Allow valid mobile video containers whose header atom is past byte 32
+            pass
         else:
             raise HTTPException(
                 status_code=400,
                 detail="File content does not match its declared extension.",
             )
 
+    UPLOADS_DIR.mkdir(parents=True, exist_ok=True)
     stored_name = f"{uuid.uuid4().hex}{ext}"
     target_path = (UPLOADS_DIR / stored_name).resolve()
     if UPLOADS_DIR.resolve() not in target_path.parents:
@@ -1544,7 +1612,9 @@ def get_users(viewer_id: str = "kalpesh"):
         rows = db.execute(
             """SELECT id,name,handle,status,color,avatar,unread,bio,followers_count,
                       role,verified,specialty,avatar_url,banner_url,public_key,last_seen
-               FROM users ORDER BY rowid"""
+               FROM users
+               WHERE deleted_at IS NULL
+               ORDER BY rowid"""
         ).fetchall()
         following_rows = db.execute(
             "SELECT target_id FROM follows WHERE follower_id=?",
@@ -1585,7 +1655,7 @@ def get_users(viewer_id: str = "kalpesh"):
     for row in rows:
         uid = row["id"]
         item = dict(row)
-        is_online = uid in connections
+        is_online = is_user_online(uid)
         if not is_online and row["last_seen"]:
             try:
                 ls_dt = datetime.fromisoformat(str(row["last_seen"]).replace("Z", "+00:00"))
@@ -2256,7 +2326,7 @@ def get_conversation_previews(
     uid = current_user["id"]
     with connect_db() as db:
         rows = db.execute(
-            """SELECT id,conversation_id,sender_id,text,meme_url,media_type,created_at
+            """SELECT id,conversation_id,sender_id,text,meme_url,media_type,created_at,seen
                FROM messages
                WHERE conversation_id LIKE ?
                ORDER BY id DESC LIMIT 500""",
@@ -2272,10 +2342,12 @@ def get_conversation_previews(
             continue
         previews[peer_id] = {
             "id": row["id"],
+            "sender_id": row["sender_id"],
             "from": "me" if row["sender_id"] == uid else "them",
             "text": row["text"],
             "meme": row["meme_url"],
             "media_type": infer_media_type(row["meme_url"], row["media_type"]),
+            "seen": bool(row["seen"]),
             "time": format_message_time(row["created_at"]),
             "created_at": row["created_at"],
         }
@@ -2296,7 +2368,7 @@ def get_messages(
     safe_offset = max(0, offset)
     with connect_db() as db:
         rows = db.execute(
-            """SELECT id,sender_id,text,meme_url,media_type,reply_to_text,reply_to_sender,reaction,created_at
+            """SELECT id,sender_id,text,meme_url,media_type,reply_to_text,reply_to_sender,reaction,created_at,seen,seen_at
                FROM messages WHERE conversation_id=?
                ORDER BY id ASC LIMIT ? OFFSET ?""",
             (conversation_id, safe_limit, safe_offset),
@@ -2311,6 +2383,9 @@ def get_messages(
             "reply_to_text": row["reply_to_text"],
             "reply_to_sender": row["reply_to_sender"],
             "reaction": row["reaction"],
+            "seen": bool(row["seen"]),
+            "seen_at": row["seen_at"],
+            "created_at": row["created_at"],
             "time": format_message_time(row["created_at"]),
         }
         for row in rows
@@ -2342,8 +2417,8 @@ async def create_message(
     with connect_db() as db:
         cursor = db.execute(
             """INSERT INTO messages
-               (conversation_id,sender_id,text,meme_url,media_type,reply_to_text,reply_to_sender,reaction,created_at)
-               VALUES (?,?,?,?,?,?,?,NULL,?)""",
+               (conversation_id,sender_id,text,meme_url,media_type,reply_to_text,reply_to_sender,reaction,created_at,seen)
+               VALUES (?,?,?,?,?,?,?,NULL,?,0)""",
             (
                 payload.conversation_id.strip(),
                 payload.sender_id.strip(),
@@ -2368,6 +2443,7 @@ async def create_message(
         "reply_to_text": clean_reply_text,
         "reply_to_sender": clean_reply_sender,
         "reaction": None,
+        "seen": False,
         "time": format_message_time(created_at),
         "created_at": created_at,
         **({"client_id": payload.client_id.strip()} if payload.client_id else {}),
@@ -2381,7 +2457,7 @@ class MarkMessagesSeenPayload(BaseModel):
 
 
 @app.post("/api/messages/seen")
-def mark_messages_seen(
+async def mark_messages_seen(
     payload: MarkMessagesSeenPayload,
     current_user: dict = Depends(require_user),
 ):
@@ -2389,16 +2465,30 @@ def mark_messages_seen(
     peer = payload.peer_id.strip()
     conv_a = f"{me}:{peer}"
     conv_b = f"{peer}:{me}"
+    now_iso = utc_now_iso()
     with connect_db() as db:
-        db.execute(
+        cur = db.execute(
             """UPDATE messages
-               SET seen = 1
+               SET seen = 1, seen_at = ?
                WHERE (LOWER(conversation_id) = LOWER(?) OR LOWER(conversation_id) = LOWER(?))
                  AND LOWER(sender_id) != LOWER(?)
                  AND (seen IS NULL OR seen = 0)""",
-            (conv_a, conv_b, me),
+            (now_iso, conv_a, conv_b, me),
         )
-    return {"ok": True}
+        updated_count = getattr(cur, "rowcount", 0) or 0
+    if updated_count > 0:
+        sorted_conv = ":".join(sorted([me, peer]))
+        await send_to_users(
+            [me, peer],
+            {
+                "type": "messages_seen",
+                "conversation_id": sorted_conv,
+                "reader_id": me,
+                "peer_id": peer,
+                "seen_at": now_iso,
+            },
+        )
+    return {"ok": True, "updated": updated_count}
 
 
 @app.post("/api/messages/{message_id}/react")
@@ -3438,14 +3528,21 @@ async def websocket_endpoint(websocket: WebSocket, user_id: str):
         return
     await websocket.accept()
     connections[user_id] = websocket
+    now_iso = datetime.now(timezone.utc).isoformat()
     try:
         with connect_db() as db:
             db.execute(
                 "UPDATE users SET last_seen=? WHERE LOWER(id)=LOWER(?)",
-                (datetime.now(timezone.utc).isoformat(), user_id),
+                (now_iso, user_id),
             )
     except Exception:
         pass
+    await broadcast_ws({
+        "type": "presence_update",
+        "user_id": user_id,
+        "status": "Online",
+        "last_seen": now_iso,
+    })
     try:
         while True:
             raw = await websocket.receive_text()
@@ -3456,7 +3553,7 @@ async def websocket_endpoint(websocket: WebSocket, user_id: str):
                     await websocket.send_text(json.dumps({"type": "pong"}))
                 elif msg_type == "typing":
                     conv_id = str(data.get("conversation_id") or "")
-                    targets = [p for p in conv_id.split(":") if p]
+                    targets = [p for p in conv_id.split(":") if p and p.lower() != user_id.lower()]
                     ev = {
                         "type": "typing",
                         "user_id": user_id,
@@ -3465,19 +3562,25 @@ async def websocket_endpoint(websocket: WebSocket, user_id: str):
                     }
                     if targets:
                         await send_to_users(targets, ev)
-                    else:
-                        await broadcast_ws(ev)
             except Exception:
                 pass
     except WebSocketDisconnect:
         pass
     finally:
         connections.pop(user_id, None)
+        off_iso = datetime.now(timezone.utc).isoformat()
         try:
             with connect_db() as db:
                 db.execute(
                     "UPDATE users SET last_seen=? WHERE LOWER(id)=LOWER(?)",
-                    (datetime.now(timezone.utc).isoformat(), user_id),
+                    (off_iso, user_id),
                 )
         except Exception:
             pass
+        if not is_user_online(user_id):
+            await broadcast_ws({
+                "type": "presence_update",
+                "user_id": user_id,
+                "status": "Offline",
+                "last_seen": off_iso,
+            })

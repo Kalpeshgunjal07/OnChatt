@@ -5,6 +5,13 @@ from fastapi import WebSocket
 connections: Dict[str, WebSocket] = {}
 
 
+def is_user_online(user_id: str) -> bool:
+    if not user_id:
+        return False
+    target = str(user_id).lower()
+    return any(str(k).lower() == target for k in connections)
+
+
 async def broadcast_ws(payload: dict) -> None:
     if not connections:
         return
@@ -22,15 +29,15 @@ async def broadcast_ws(payload: dict) -> None:
 async def send_to_users(user_ids, payload: dict) -> None:
     if not connections or not user_ids:
         return
+    targets = {str(u).lower() for u in user_ids if u}
     serialized = json.dumps(payload)
     dead = []
-    for uid in set(str(u) for u in user_ids if u):
-        ws = connections.get(uid)
-        if not ws:
+    for conn_uid, ws in list(connections.items()):
+        if str(conn_uid).lower() not in targets:
             continue
         try:
             await ws.send_text(serialized)
         except Exception:
-            dead.append(uid)
-    for uid in dead:
-        connections.pop(uid, None)
+            dead.append(conn_uid)
+    for conn_uid in dead:
+        connections.pop(conn_uid, None)
