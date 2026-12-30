@@ -53,6 +53,7 @@ class DictCursor:
                 "user_settings",
                 "device_tokens",
                 "post_hashtags",
+                "media_blobs",
             }
             if table_name in no_id_tables:
                 primary_key = None

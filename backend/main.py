@@ -13,6 +13,7 @@ import uuid
 from fastapi import FastAPI, File, HTTPException, Query, UploadFile, WebSocket, WebSocketDisconnect
 from fastapi import Depends
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, field_validator
 
@@ -57,6 +58,22 @@ ALLOWED_VIDEO_EXTS = {
 }
 MAX_IMAGE_BYTES = 10 * 1024 * 1024
 MAX_VIDEO_BYTES = 150 * 1024 * 1024  # Up to ~5 min HD video
+MAX_DB_MEDIA_BYTES = 25 * 1024 * 1024  # Persist uploads <=25MB in Postgres across Render restarts
+
+
+def persist_media_blob(filename: str, content_type: str, content: bytes) -> None:
+    if not filename or not content or len(content) > MAX_DB_MEDIA_BYTES:
+        return
+    try:
+        with connect_db() as db:
+            db.execute(
+                """INSERT INTO media_blobs (filename, content_type, data, created_at)
+                   VALUES (?,?,?,?)
+                   ON CONFLICT (filename) DO NOTHING""",
+                (filename, content_type or "application/octet-stream", content, utc_now_iso()),
+            )
+    except Exception:
+        pass
 
 VIDEO_MEME_TEMPLATES = [
     {
@@ -923,6 +940,34 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+@app.get("/media/uploads/{filename}")
+def serve_uploaded_media(filename: str):
+    if not filename or Path(filename).name != filename or ".." in filename:
+        raise HTTPException(status_code=400, detail="Invalid filename")
+    UPLOADS_DIR.mkdir(parents=True, exist_ok=True)
+    target_path = (UPLOADS_DIR / filename).resolve()
+    if UPLOADS_DIR.resolve() not in target_path.parents:
+        raise HTTPException(status_code=403, detail="Forbidden")
+    ext = target_path.suffix.lower()
+    guessed_mime = ALLOWED_IMAGE_EXTS.get(ext) or ALLOWED_VIDEO_EXTS.get(ext) or "application/octet-stream"
+    if target_path.is_file():
+        return FileResponse(str(target_path), media_type=guessed_mime)
+    # Restore from persistent media_blobs table (survives Render ephemeral disk resets)
+    try:
+        with connect_db() as db:
+            row = db.execute(
+                "SELECT content_type, data FROM media_blobs WHERE filename=?",
+                (filename,),
+            ).fetchone()
+    except Exception:
+        row = None
+    if not row or not row["data"]:
+        raise HTTPException(status_code=404, detail="Media file not found")
+    raw_bytes = bytes(row["data"])
+    target_path.write_bytes(raw_bytes)
+    return FileResponse(str(target_path), media_type=row["content_type"] or guessed_mime)
+
+
 app.mount("/media", StaticFiles(directory=str(MEDIA_DIR)), name="media")
 
 
@@ -1525,6 +1570,8 @@ async def upload_media(
         raise HTTPException(status_code=403, detail="Invalid target path.")
 
     target_path.write_bytes(content)
+    mime_out = ALLOWED_IMAGE_EXTS.get(ext) or ALLOWED_VIDEO_EXTS.get(ext) or content_type or "application/octet-stream"
+    persist_media_blob(stored_name, mime_out, content)
 
     thumb_url = None
     if media_type == "image":
@@ -1535,7 +1582,9 @@ async def upload_media(
                 img = img.convert("RGB")
                 img.thumbnail((640, 640))
                 thumb_name = f"{uuid.uuid4().hex}_thumb.jpg"
-                img.save(UPLOADS_DIR / thumb_name, "JPEG", quality=82)
+                thumb_path = UPLOADS_DIR / thumb_name
+                img.save(thumb_path, "JPEG", quality=82)
+                persist_media_blob(thumb_name, "image/jpeg", thumb_path.read_bytes())
             thumb_url = f"/media/uploads/{thumb_name}"
         except Exception:
             thumb_url = None
@@ -1579,10 +1628,12 @@ def save_base64_image(data_uri: str) -> Optional[str]:
         else:
             detected_ext = ".jpg"
     stored_name = f"{uuid.uuid4().hex}{detected_ext}"
+    UPLOADS_DIR.mkdir(parents=True, exist_ok=True)
     target_path = (UPLOADS_DIR / stored_name).resolve()
     if UPLOADS_DIR.resolve() not in target_path.parents:
         return None
     target_path.write_bytes(content)
+    persist_media_blob(stored_name, ALLOWED_IMAGE_EXTS.get(detected_ext, "image/jpeg"), content)
     return f"/media/uploads/{stored_name}"
 
 

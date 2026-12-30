@@ -235,6 +235,18 @@ def mig_0008_realtime_chat_and_seen(db, using_postgres: bool) -> None:
     db.execute("CREATE INDEX IF NOT EXISTS idx_reports_entity_reporter ON reports(entity_type, entity_id, reporter_id)")
 
 
+def mig_0009_media_blobs(db, using_postgres: bool) -> None:
+    blob_type = "BYTEA" if using_postgres else "BLOB"
+    db.execute(
+        f"""CREATE TABLE IF NOT EXISTS media_blobs (
+               filename TEXT PRIMARY KEY,
+               content_type TEXT NOT NULL DEFAULT 'application/octet-stream',
+               data {blob_type} NOT NULL,
+               created_at TEXT NOT NULL
+           )"""
+    )
+
+
 MIGRATIONS: List[Tuple[str, Callable]] = [
     ("0001_core_columns_and_indexes", mig_0001_core_columns_and_indexes),
     ("0002_sessions_and_security", mig_0002_sessions_and_security),
@@ -244,6 +256,7 @@ MIGRATIONS: List[Tuple[str, Callable]] = [
     ("0006_follow_requests", mig_0006_follow_requests),
     ("0007_posts_v2", mig_0007_posts_v2),
     ("0008_realtime_chat_and_seen", mig_0008_realtime_chat_and_seen),
+    ("0009_media_blobs", mig_0009_media_blobs),
 ]
 
 
