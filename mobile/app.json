@@ -1,0 +1,92 @@
+{
+  "expo": {
+    "name": "OnChatt",
+    "slug": "onchatt",
+    "scheme": "onchatt",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "runtimeVersion": {
+      "policy": "appVersion"
+    },
+    "updates": {
+      "enabled": true,
+      "checkAutomatically": "ON_LOAD",
+      "fallbackToCacheTimeout": 0,
+      "url": "https://u.expo.dev/f7143edd-8359-45ef-8432-2f7e05695f1a"
+    },
+    "extra": {
+      "apiUrl": "https://onchatt.onrender.com",
+      "eas": {
+        "projectId": "f7143edd-8359-45ef-8432-2f7e05695f1a"
+      }
+    },
+    "icon": "./assets/icon.png",
+    "userInterfaceStyle": "automatic",
+    "ios": {
+      "supportsTablet": true
+    },
+    "android": {
+      "package": "com.onchatt.mobile",
+      "softwareKeyboardLayoutMode": "resize",
+      "adaptiveIcon": {
+        "backgroundColor": "#000000",
+        "foregroundImage": "./assets/android-icon-foreground.png",
+        "backgroundImage": "./assets/android-icon-background.png",
+        "monochromeImage": "./assets/android-icon-monochrome.png"
+      },
+      "permissions": [
+        "android.permission.RECORD_AUDIO",
+        "android.permission.CAMERA",
+        "android.permission.READ_EXTERNAL_STORAGE",
+        "android.permission.WRITE_EXTERNAL_STORAGE",
+        "android.permission.READ_MEDIA_VISUAL_USER_SELECTED",
+        "android.permission.READ_MEDIA_IMAGES",
+        "android.permission.READ_MEDIA_VIDEO",
+        "android.permission.READ_MEDIA_AUDIO",
+        "android.permission.RECORD_AUDIO",
+        "android.permission.CAMERA",
+        "android.permission.READ_EXTERNAL_STORAGE",
+        "android.permission.WRITE_EXTERNAL_STORAGE",
+        "android.permission.READ_MEDIA_VISUAL_USER_SELECTED",
+        "android.permission.READ_MEDIA_IMAGES",
+        "android.permission.READ_MEDIA_VIDEO",
+        "android.permission.READ_MEDIA_AUDIO"
+      ]
+    },
+    "web": {
+      "favicon": "./assets/favicon.png"
+    },
+    "plugins": [
+      "expo-font",
+      [
+        "expo-build-properties",
+        {
+          "android": {
+            "usesCleartextTraffic": true
+          }
+        }
+      ],
+      [
+        "expo-image-picker",
+        {
+          "photosPermission": "OnChatt accesses your photos so you can share memes and images in chats."
+        }
+      ],
+      [
+        "expo-camera",
+        {
+          "cameraPermission": "OnChatt accesses your camera so you can capture live stories.",
+          "microphonePermission": "OnChatt accesses your microphone when recording video stories."
+        }
+      ],
+      [
+        "expo-media-library",
+        {
+          "photosPermission": "OnChatt accesses your photos so you can choose media for stories.",
+          "savePhotosPermission": "OnChatt saves captured story media to your library."
+        }
+      ],
+      "expo-video"
+    ]
+  }
+}

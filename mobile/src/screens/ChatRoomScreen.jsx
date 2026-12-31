@@ -1,0 +1,1454 @@
+import { useEffect, useRef, useState } from 'react';
+import {
+  ActivityIndicator,
+  Animated,
+  BackHandler,
+  FlatList,
+  Image,
+  Keyboard,
+  KeyboardAvoidingView,
+  Platform,
+  Pressable,
+  StyleSheet,
+  Text,
+  TextInput,
+  View,
+} from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { getModalTopInset } from '../utils/safeArea';
+import * as ImagePicker from 'expo-image-picker';
+import { Ionicons } from '@expo/vector-icons';
+import { useSwipeBack } from '../hooks/useSwipeBack';
+import { Avatar } from '../components/Avatar';
+import { CircleOutlineButton } from '../components/BentoCards';
+import { CallsModal } from '../components/CallsModal';
+import { ChatMemeExploreModal } from '../components/ChatMemeExploreModal';
+import { FullEmojiPicker } from '../components/FullEmojiPicker';
+import { FONTS } from '../theme/fonts';
+import {
+  DEFAULT_API_URL,
+  isVideoMedia,
+  resolveMediaUrl,
+} from '../data/seedData';
+
+const QUICK_REACTIONS = ['❤️', '😂', '🔥', '😮', '👍'];
+const CHAT_ICEBREAKERS = ['👋 Hey!', '😂 Meme?', '🔥 What’s up?', '☕ Free now?'];
+
+const DOUBLE_TAP_MS = 300;
+const getTapTimeMs = () => Date.now();
+
+export function ChatRoomScreen({
+  contact,
+  contacts = [],
+  messages,
+  memes = [],
+  apiUrl = DEFAULT_API_URL,
+  authToken = '',
+  draft,
+  theme,
+  isMuted = false,
+  isPeerTyping = false,
+  onTypingChange,
+  compactDensity,
+  searchOpen,
+  onToggleSearch,
+  onBack,
+  onOpenDetails,
+  onDraftChange,
+  onSendMessage,
+  onSendMeme,
+  onReactMessage,
+  onSendMemeToContact,
+  onOpenUserProfile,
+  savedPosts = [],
+  onToggleSavePost,
+  onNotify,
+}) {
+  const [searchQuery, setSearchQuery] = useState('');
+  const [memePickerOpen, setMemePickerOpen] = useState(false);
+  const [exploreInitialItem, setExploreInitialItem] = useState(null);
+  const [emojiPickerOpen, setEmojiPickerOpen] = useState(false);
+  const [keyboardHeight, setKeyboardHeight] = useState(292);
+  const [androidKbOffset, setAndroidKbOffset] = useState(0);
+  const lastKbHeightRef = useRef(0);
+  const [stagedImage, setStagedImage] = useState(null);
+  const [uploadingMedia, setUploadingMedia] = useState(false);
+  const [selectedMsg, setSelectedMsg] = useState(null);
+  const [replyToMsg, setReplyToMsg] = useState(null);
+  const [callState, setCallState] = useState(null);
+
+  const startCall = async (type) => {
+    setCallState({ type, isMock: true, callId: null });
+    try {
+      const convId = [contact.id].join(':');
+      const res = await fetch(`${apiUrl}/api/calls`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
+        },
+        body: JSON.stringify({ conversation_id: convId, type }),
+      });
+      if (res.ok) {
+        const data = await res.json();
+        setCallState((prev) => (prev ? { ...prev, callId: data.id } : prev));
+      }
+    } catch {
+      // Keep mock UI active offline
+    }
+  };
+
+  const endCall = () => {
+    const cid = callState?.callId;
+    setCallState(null);
+    if (cid && authToken) {
+      fetch(`${apiUrl}/api/calls/${cid}/end`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${authToken}` },
+      }).catch(() => {});
+    }
+  };
+
+  const insets = useSafeAreaInsets();
+  const listRef = useRef(null);
+  const lastTapRef = useRef({ id: null, ts: 0 });
+  const inputRef = useRef(null);
+  const idleHeightRef = useRef(0);
+  const currentHeightRef = useRef(0);
+  const keyboardOpenRef = useRef(false);
+  const pendingEmojiOpenRef = useRef(false);
+  const typingTimeoutRef = useRef(null);
+  const isTypingSentRef = useRef(false);
+  const swipeBackResponder = useSwipeBack(() => {
+    if (isTypingSentRef.current) {
+      isTypingSentRef.current = false;
+      onTypingChange?.(false);
+    }
+    onBack?.();
+  });
+
+  useEffect(() => {
+    return () => {
+      if (typingTimeoutRef.current) clearTimeout(typingTimeoutRef.current);
+      if (isTypingSentRef.current) {
+        isTypingSentRef.current = false;
+        onTypingChange?.(false);
+      }
+    };
+  }, [onTypingChange]);
+
+  const emitTyping = (text) => {
+    onDraftChange(text);
+    if (!onTypingChange) return;
+    if (typingTimeoutRef.current) clearTimeout(typingTimeoutRef.current);
+    if (text && text.trim().length > 0) {
+      if (!isTypingSentRef.current) {
+        isTypingSentRef.current = true;
+        onTypingChange(true);
+      }
+      typingTimeoutRef.current = setTimeout(() => {
+        isTypingSentRef.current = false;
+        onTypingChange(false);
+      }, 2000);
+    } else if (isTypingSentRef.current) {
+      isTypingSentRef.current = false;
+      onTypingChange(false);
+    }
+  };
+
+  const [nowTs, setNowTs] = useState(() => Date.now());
+  useEffect(() => {
+    const id = setInterval(() => setNowTs(Date.now()), 30000);
+    return () => clearInterval(id);
+  }, []);
+
+  const formatLastSeen = (lastSeenIso) => {
+    if (!lastSeenIso) return 'Last seen recently';
+    const ts = Date.parse(lastSeenIso);
+    if (Number.isNaN(ts)) return 'Last seen recently';
+    const diffSec = Math.max(0, Math.floor((nowTs - ts) / 1000));
+    if (diffSec < 60) return 'Last seen just now';
+    if (diffSec < 3600) return `Last seen ${Math.floor(diffSec / 60)}m ago`;
+    if (diffSec < 86400) return `Last seen ${Math.floor(diffSec / 3600)}h ago`;
+    return `Last seen ${new Date(ts).toLocaleDateString([], { month: 'short', day: 'numeric' })}`;
+  };
+
+  useEffect(() => {
+    const showEvent = Platform.OS === 'ios' ? 'keyboardWillShow' : 'keyboardDidShow';
+    const hideEvent = Platform.OS === 'ios' ? 'keyboardWillHide' : 'keyboardDidHide';
+
+    const showSub = Keyboard.addListener(showEvent, (e) => {
+      keyboardOpenRef.current = true;
+      pendingEmojiOpenRef.current = false;
+      const h = Math.round(e?.endCoordinates?.height || 0);
+      if (h > 140) {
+        setKeyboardHeight(h);
+        if (Platform.OS === 'android') {
+          lastKbHeightRef.current = h;
+          const shrunk =
+            idleHeightRef.current > 0 && currentHeightRef.current > 0
+              ? Math.max(0, idleHeightRef.current - currentHeightRef.current)
+              : 0;
+          setAndroidKbOffset(Math.max(0, h - shrunk));
+        }
+      }
+      setEmojiPickerOpen(false);
+      setTimeout(() => listRef.current?.scrollToEnd({ animated: true }), 80);
+    });
+
+    const hideSub = Keyboard.addListener(hideEvent, () => {
+      keyboardOpenRef.current = false;
+      if (Platform.OS === 'android') {
+        lastKbHeightRef.current = 0;
+        setAndroidKbOffset(0);
+      }
+      if (pendingEmojiOpenRef.current) {
+        pendingEmojiOpenRef.current = false;
+        setEmojiPickerOpen(true);
+        setTimeout(() => listRef.current?.scrollToEnd({ animated: false }), 40);
+      }
+    });
+
+    return () => {
+      showSub.remove();
+      hideSub.remove();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!emojiPickerOpen) return undefined;
+    const sub = BackHandler.addEventListener('hardwareBackPress', () => {
+      setEmojiPickerOpen(false);
+      return true;
+    });
+    return () => sub.remove();
+  }, [emojiPickerOpen]);
+
+  useEffect(() => {
+    if (messages.length > 0) {
+      const timer = setTimeout(() => {
+        listRef.current?.scrollToEnd({ animated: true });
+      }, 60);
+      return () => clearTimeout(timer);
+    }
+    return undefined;
+  }, [messages.length, contact.id]);
+
+  const isOnline = contact.status === 'Online' || contact.status === 'Typing...';
+  const normalizedSearch = searchQuery.trim().toLowerCase();
+
+  const visibleMessages = normalizedSearch
+    ? messages.filter(
+        (m) =>
+          (m.text && m.text.toLowerCase().includes(normalizedSearch)) ||
+          (m.meme && 'meme'.includes(normalizedSearch))
+      )
+    : messages;
+
+  const handlePickMedia = async () => {
+    setMemePickerOpen(false);
+    setEmojiPickerOpen(false);
+    try {
+      const result = await ImagePicker.launchImageLibraryAsync({
+        mediaTypes: ['images', 'videos'],
+        quality: 0.78,
+        base64: true,
+      });
+      if (result.canceled || !result.assets?.[0]) return;
+      const asset = result.assets[0];
+      const isVid = asset.type === 'video' || isVideoMedia(asset.uri || asset.fileName || '');
+
+      setUploadingMedia(true);
+      try {
+        const formData = new FormData();
+        const filename = asset.fileName || (isVid ? 'meme_video.mp4' : 'meme_photo.jpg');
+        const mimeType = asset.mimeType || (isVid ? 'video/mp4' : 'image/jpeg');
+        formData.append('file', { uri: asset.uri, name: filename, type: mimeType });
+
+        const res = await fetch(`${apiUrl}/api/media/upload`, {
+          method: 'POST',
+          headers: authToken ? { Authorization: `Bearer ${authToken}` } : undefined,
+          body: formData,
+        });
+        if (res.ok) {
+          const uploaded = await res.json();
+          setStagedImage({
+            name: filename,
+            dataUrl: uploaded.url,
+            previewUri: asset.uri,
+            mediaType: uploaded.media_type,
+          });
+          setUploadingMedia(false);
+          return;
+        }
+      } catch {
+        // Fallback below
+      }
+      setUploadingMedia(false);
+
+      if (isVid) {
+        onNotify('Start server on port 8000 for video upload.', 'info');
+        return;
+      }
+
+      const dataUrl = asset.base64
+        ? `data:${asset.mimeType || 'image/jpeg'};base64,${asset.base64}`
+        : asset.uri;
+
+      setStagedImage({
+        name: asset.fileName || 'Photo',
+        dataUrl,
+        previewUri: asset.uri,
+        mediaType: 'image',
+      });
+    } catch {
+      onNotify('Could not open library.', 'info');
+    }
+  };
+
+  const buildReplyPayload = () => {
+    if (!replyToMsg) return null;
+    return {
+      sender: replyToMsg.from === 'me' ? 'You' : contact.name,
+      text: replyToMsg.text || (replyToMsg.meme ? 'Meme' : ''),
+    };
+  };
+
+  const handleSend = () => {
+    if (typingTimeoutRef.current) clearTimeout(typingTimeoutRef.current);
+    if (isTypingSentRef.current) {
+      isTypingSentRef.current = false;
+      onTypingChange?.(false);
+    }
+    const replyPayload = buildReplyPayload();
+    if (stagedImage?.dataUrl) {
+      onSendMeme(
+        stagedImage.dataUrl,
+        draft.trim() || undefined,
+        stagedImage.mediaType,
+        replyPayload
+      );
+      setStagedImage(null);
+      setReplyToMsg(null);
+      if (draft.trim()) onDraftChange('');
+      return;
+    }
+    if (!draft.trim()) return;
+    onSendMessage(undefined, replyPayload);
+    setReplyToMsg(null);
+  };
+
+  const handleBubbleTap = (item) => {
+    const now = getTapTimeMs();
+    if (lastTapRef.current.id === item.id && now - lastTapRef.current.ts < DOUBLE_TAP_MS) {
+      lastTapRef.current = { id: null, ts: 0 };
+      onReactMessage?.(item, '❤️');
+    } else {
+      lastTapRef.current = { id: item.id, ts: now };
+    }
+  };
+
+  const startReply = (item) => {
+    setSelectedMsg(null);
+    setReplyToMsg(item);
+    setTimeout(() => inputRef.current?.focus(), 40);
+  };
+
+  const handleRootLayout = (event) => {
+    const height = event.nativeEvent.layout.height;
+    currentHeightRef.current = height;
+    if (!keyboardOpenRef.current) {
+      idleHeightRef.current = height;
+    } else if (Platform.OS === 'android' && lastKbHeightRef.current > 0) {
+      const shrunk = Math.max(0, idleHeightRef.current - height);
+      setAndroidKbOffset(Math.max(0, lastKbHeightRef.current - shrunk));
+    }
+  };
+
+  const RootContainer = Platform.OS === 'ios' ? KeyboardAvoidingView : View;
+  const rootProps =
+    Platform.OS === 'ios'
+      ? {
+          behavior: 'padding',
+          keyboardVerticalOffset: insets.top,
+          style: [styles.container, { backgroundColor: theme.canvas }],
+        }
+      : {
+          onLayout: handleRootLayout,
+          style: [
+            styles.container,
+            {
+              backgroundColor: theme.canvas,
+              paddingBottom: !emojiPickerOpen ? androidKbOffset : 0,
+            },
+          ],
+        };
+
+  return (
+    <Animated.View
+      style={{
+        flex: 1,
+        transform: [{ translateX: swipeBackResponder.translateX }],
+      }}
+      {...swipeBackResponder.panHandlers}
+    >
+      <RootContainer {...rootProps}>
+      {/* Clean Header */}
+      <View
+        style={[
+          styles.header,
+          {
+            borderBottomColor: theme.line,
+            backgroundColor: theme.surface,
+            paddingTop: getModalTopInset(insets) + 8,
+          },
+        ]}
+      >
+        <CircleOutlineButton
+          icon="arrow-back"
+          onPress={onBack}
+          theme={theme}
+          accessibilityLabel="Back to chats"
+        />
+
+        <Pressable
+          onPress={() => (onOpenUserProfile ? onOpenUserProfile(contact) : onOpenDetails?.())}
+          style={({ pressed }) => [styles.headerPerson, pressed && { opacity: 0.78 }]}
+          accessibilityLabel={`View ${contact.name}'s profile`}
+        >
+          <Avatar person={contact} size={40} online={isOnline} theme={theme} apiUrl={apiUrl} />
+          <View style={{ flex: 1 }}>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+              <Text style={[styles.headerName, { color: theme.ink }]} numberOfLines={1}>
+                {contact.name}
+              </Text>
+              {isMuted && (
+                <Ionicons name="notifications-off" size={13} color={theme.muted} />
+              )}
+            </View>
+            <Text
+              style={[
+                styles.headerStatus,
+                { color: isPeerTyping || isOnline ? theme.green : theme.muted },
+              ]}
+              numberOfLines={1}
+            >
+              {isPeerTyping
+                ? 'typing...'
+                : contact.status && contact.status.toLowerCase() !== 'offline'
+                  ? contact.status
+                  : formatLastSeen(contact.last_seen)}
+            </Text>
+          </View>
+        </Pressable>
+
+        <View style={styles.headerActions}>
+          <Pressable
+            onPress={() => startCall('audio')}
+            style={[
+              styles.circleHeaderBtn,
+              { backgroundColor: theme.surface, borderColor: theme.line },
+            ]}
+            accessibilityLabel="Voice call"
+          >
+            <Ionicons name="call-outline" size={18} color={theme.ink} />
+          </Pressable>
+          <Pressable
+            onPress={() => startCall('video')}
+            style={[
+              styles.circleHeaderBtn,
+              { backgroundColor: theme.surface, borderColor: theme.line },
+            ]}
+            accessibilityLabel="Video call"
+          >
+            <Ionicons name="videocam-outline" size={19} color={theme.ink} />
+          </Pressable>
+          <Pressable
+            onPress={onToggleSearch}
+            style={[
+              styles.circleHeaderBtn,
+              {
+                backgroundColor: searchOpen ? theme.heroBg || theme.accent : theme.surface,
+                borderColor: searchOpen ? theme.heroBg || theme.accent : theme.line,
+              },
+            ]}
+            accessibilityLabel="Search messages"
+          >
+            <Ionicons
+              name="search"
+              size={18}
+              color={searchOpen ? '#ffffff' : theme.ink}
+            />
+          </Pressable>
+        </View>
+      </View>
+
+      {/* In-chat search */}
+      {searchOpen && (
+        <View
+          style={[
+            styles.searchStrip,
+            { backgroundColor: theme.surface2, borderBottomColor: theme.line },
+          ]}
+        >
+          <Ionicons name="search" size={15} color={theme.muted} />
+          <TextInput
+            value={searchQuery}
+            onChangeText={setSearchQuery}
+            autoFocus
+            placeholder="Search messages..."
+            placeholderTextColor={theme.muted}
+            style={[styles.searchStripInput, { color: theme.ink }]}
+          />
+          {Boolean(searchQuery) && (
+            <Text style={[styles.matchCount, { color: theme.accentInk }]}>
+              {visibleMessages.length}
+            </Text>
+          )}
+          <Pressable
+            onPress={() => {
+              setSearchQuery('');
+              onToggleSearch();
+            }}
+          >
+            <Ionicons name="close" size={17} color={theme.muted} />
+          </Pressable>
+        </View>
+      )}
+
+      {/* Messages */}
+      <FlatList
+        ref={listRef}
+        data={visibleMessages}
+        keyExtractor={(item) => String(item.localKey || item.id)}
+        initialNumToRender={18}
+        maxToRenderPerBatch={14}
+        windowSize={7}
+        contentContainerStyle={[
+          styles.messagesList,
+          compactDensity && { paddingVertical: 10 },
+        ]}
+        ListEmptyComponent={
+          <View
+            style={[
+              styles.emptyChatBox,
+              { backgroundColor: theme.surface2, borderColor: theme.line },
+            ]}
+          >
+            <Text style={{ color: theme.muted, fontSize: 13.5, fontFamily: FONTS.medium, textAlign: 'center' }}>
+              {normalizedSearch
+                ? `No matches for "${searchQuery}".`
+                : `Say hi to ${contact.name}`}
+            </Text>
+            {!normalizedSearch && (
+              <View style={styles.icebreakersRow}>
+                {CHAT_ICEBREAKERS.map((line) => (
+                  <Pressable
+                    key={line}
+                    onPress={() => onSendMessage(line)}
+                    style={[
+                      styles.icebreakerChip,
+                      { backgroundColor: theme.surface, borderColor: theme.line },
+                    ]}
+                  >
+                    <Text style={{ color: theme.ink, fontSize: 12.5, fontFamily: FONTS.bold }}>
+                      {line}
+                    </Text>
+                  </Pressable>
+                ))}
+              </View>
+            )}
+          </View>
+        }
+        renderItem={({ item, index }) => {
+          const isMe = item.from === 'me';
+          const prev = visibleMessages[index - 1];
+          const next = visibleMessages[index + 1];
+          const isFirst = !prev || prev.from !== item.from;
+          const isLast = !next || next.from !== item.from;
+
+          return (
+            <View
+              style={[
+                styles.msgRow,
+                isMe ? styles.msgRowMe : styles.msgRowThem,
+                { marginTop: isFirst ? (compactDensity ? 8 : 12) : 3 },
+              ]}
+            >
+              {!isMe && (
+                <View style={styles.avatarSlot}>
+                  {isLast && <Avatar person={contact} size={28} theme={theme} apiUrl={apiUrl} />}
+                </View>
+              )}
+
+              <View style={[styles.msgStack, isMe && { alignItems: 'flex-end' }]}>
+                {Boolean(item.meme) && (() => {
+                  const isVid = isVideoMedia(item.meme, item.media_type);
+                  const hasCaption = Boolean(item.text);
+                  const hasReply = Boolean(item.reply_to_text);
+                  const openSharedMedia = () => {
+                    setExploreInitialItem({
+                      url: item.meme,
+                      media_type: isVid ? 'video' : item.media_type,
+                      title: item.text || '',
+                      author: isMe ? 'You' : contact.name,
+                      time: item.time,
+                    });
+                    setMemePickerOpen(true);
+                  };
+                  return (
+                    <Pressable
+                      onPress={openSharedMedia}
+                      onLongPress={() => setSelectedMsg(item)}
+                      style={({ pressed }) => [
+                        styles.sharedCard,
+                        {
+                          backgroundColor: isMe ? theme.surface2 : theme.surface,
+                          borderColor: isMe ? theme.lineStrong : theme.line,
+                        },
+                        isMe ? { borderBottomRightRadius: 6 } : { borderBottomLeftRadius: 6 },
+                        pressed && { opacity: 0.92 },
+                      ]}
+                    >
+                      <View style={styles.sharedMediaWrap}>
+                        {isVid ? (
+                          <View style={[styles.sharedMedia, styles.videoMsgPoster]}>
+                            <View style={styles.playFrostedBtn}>
+                              <Ionicons name="play" size={24} color="#fff" style={{ marginLeft: 2 }} />
+                            </View>
+                            <View style={styles.sharedTypePill}>
+                              <Ionicons name="videocam" size={11} color="#fff" />
+                              <Text style={styles.sharedTypePillText}>Video</Text>
+                            </View>
+                            <View style={styles.videoExpandBadge}>
+                              <Ionicons name="expand" size={13} color="#fff" />
+                            </View>
+                          </View>
+                        ) : (
+                          <Image
+                            source={{ uri: resolveMediaUrl(item.meme, apiUrl) }}
+                            style={[styles.sharedMedia, { backgroundColor: theme.surface2 }]}
+                            resizeMode="cover"
+                          />
+                        )}
+                      </View>
+
+                      {hasCaption || hasReply ? (
+                        <View
+                          style={[
+                            styles.sharedCaptionFooter,
+                            {
+                              backgroundColor: isMe ? theme.bubbleMeBg : theme.surface,
+                              borderTopColor: isMe ? 'rgba(255,255,255,0.12)' : theme.line,
+                            },
+                          ]}
+                        >
+                          {hasReply && (
+                            <View
+                              style={[
+                                styles.quoteBox,
+                                {
+                                  borderLeftColor: isMe ? '#ffffff' : theme.accent,
+                                  backgroundColor: isMe
+                                    ? 'rgba(255, 255, 255, 0.16)'
+                                    : theme.surface2,
+                                },
+                              ]}
+                            >
+                              <Text
+                                style={{
+                                  fontSize: 11,
+                                  fontFamily: FONTS.bold,
+                                  color: isMe ? '#ffffff' : theme.accentInk,
+                                }}
+                                numberOfLines={1}
+                              >
+                                {item.reply_to_sender || 'Reply'}
+                              </Text>
+                              <Text
+                                style={{
+                                  fontSize: 11.5,
+                                  fontFamily: FONTS.regular,
+                                  color: isMe ? 'rgba(255, 255, 255, 0.85)' : theme.muted,
+                                }}
+                                numberOfLines={1}
+                              >
+                                {item.reply_to_text}
+                              </Text>
+                            </View>
+                          )}
+                          {hasCaption && (
+                            <Text
+                              style={[
+                                styles.sharedCaptionText,
+                                { color: isMe ? theme.bubbleMeText : theme.bubbleThemText },
+                              ]}
+                              numberOfLines={4}
+                            >
+                              {item.text}
+                            </Text>
+                          )}
+                        </View>
+                      ) : (
+                        <View
+                          style={[
+                            styles.sharedMetaFooter,
+                            {
+                              backgroundColor: isMe ? theme.surface2 : theme.surface,
+                              borderTopColor: theme.line,
+                            },
+                          ]}
+                        >
+                          <Ionicons
+                            name={isVid ? 'videocam-outline' : 'image-outline'}
+                            size={13}
+                            color={theme.muted}
+                          />
+                          <Text
+                            style={[styles.sharedMetaText, { color: theme.inkSecondary }]}
+                            numberOfLines={1}
+                          >
+                            {isVid ? 'Shared video' : 'Shared post'}
+                          </Text>
+                          <Ionicons name="chevron-forward" size={14} color={theme.muted} />
+                        </View>
+                      )}
+                    </Pressable>
+                  );
+                })()}
+
+                {!item.meme && Boolean(item.text) && (
+                  <Pressable
+                    onPress={() => handleBubbleTap(item)}
+                    onLongPress={() => setSelectedMsg(item)}
+                    style={[
+                      styles.textBubble,
+                      isMe
+                        ? {
+                            backgroundColor: theme.bubbleMeBg,
+                            borderBottomRightRadius: 6,
+                          }
+                        : {
+                            backgroundColor: theme.bubbleThemBg,
+                            borderColor: theme.line,
+                            borderWidth: 1,
+                            borderBottomLeftRadius: 6,
+                          },
+                      compactDensity && { paddingVertical: 7, paddingHorizontal: 11 },
+                    ]}
+                  >
+                    {Boolean(item.reply_to_text) && (
+                      <View
+                        style={[
+                          styles.quoteBox,
+                          {
+                            borderLeftColor: isMe ? '#ffffff' : theme.accent,
+                            backgroundColor: isMe
+                              ? 'rgba(255, 255, 255, 0.16)'
+                              : theme.surface,
+                          },
+                        ]}
+                      >
+                        <Text
+                          style={{
+                            fontSize: 11,
+                            fontFamily: FONTS.bold,
+                            color: isMe ? '#ffffff' : theme.accentInk,
+                          }}
+                          numberOfLines={1}
+                        >
+                          {item.reply_to_sender || 'Reply'}
+                        </Text>
+                        <Text
+                          style={{
+                            fontSize: 11.5,
+                            fontFamily: FONTS.regular,
+                            color: isMe ? 'rgba(255, 255, 255, 0.85)' : theme.muted,
+                          }}
+                          numberOfLines={1}
+                        >
+                          {item.reply_to_text}
+                        </Text>
+                      </View>
+                    )}
+                    <Text
+                      style={[
+                        styles.bubbleText,
+                        { color: isMe ? theme.bubbleMeText : theme.bubbleThemText },
+                      ]}
+                    >
+                      {item.text}
+                    </Text>
+                  </Pressable>
+                )}
+
+                {Boolean(item.reaction) && (
+                  <Pressable
+                    onPress={() => onReactMessage?.(item, item.reaction)}
+                    style={[
+                      styles.reactionPill,
+                      {
+                        backgroundColor: theme.reactionSoft,
+                        borderColor: theme.reactionBorder,
+                      },
+                      isMe && { alignSelf: 'flex-end' },
+                    ]}
+                  >
+                    <Text style={{ fontSize: 12.5 }}>{item.reaction}</Text>
+                  </Pressable>
+                )}
+
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4, alignSelf: isMe ? 'flex-end' : 'flex-start', marginTop: 1 }}>
+                  <Text style={[styles.timeText, { color: theme.muted }]}>{item.time}</Text>
+                  {isMe && (
+                    <Ionicons
+                      name={String(item.id).startsWith('local-') ? 'checkmark' : 'checkmark-done'}
+                      size={14}
+                      color={item.seen ? '#38BDF8' : theme.muted}
+                    />
+                  )}
+                </View>
+              </View>
+            </View>
+          );
+        }}
+      />
+
+      {/* Long-Press Quick Reaction & Reply Bar */}
+      {selectedMsg && (
+        <View
+          style={[
+            styles.msgActionBar,
+            { backgroundColor: theme.surface2, borderTopColor: theme.line },
+          ]}
+        >
+          <View style={styles.reactRow}>
+            {QUICK_REACTIONS.map((emoji) => (
+              <Pressable
+                key={emoji}
+                onPress={() => {
+                  onReactMessage?.(selectedMsg, emoji);
+                  setSelectedMsg(null);
+                }}
+                style={[
+                  styles.reactChip,
+                  selectedMsg.reaction === emoji && {
+                    backgroundColor: theme.reactionSoft,
+                    borderColor: theme.reactionBorder,
+                    borderWidth: 1,
+                  },
+                ]}
+              >
+                <Text style={{ fontSize: 18 }}>{emoji}</Text>
+              </Pressable>
+            ))}
+          </View>
+          <Pressable
+            onPress={() => startReply(selectedMsg)}
+            style={[styles.replyActionBtn, { backgroundColor: theme.accentSoft }]}
+          >
+            <Ionicons name="arrow-undo-outline" size={14} color={theme.accentInk} />
+            <Text style={{ color: theme.accentInk, fontSize: 12, fontFamily: FONTS.bold }}>
+              Reply
+            </Text>
+          </Pressable>
+          <Pressable onPress={() => setSelectedMsg(null)} hitSlop={8}>
+            <Ionicons name="close" size={18} color={theme.muted} />
+          </Pressable>
+        </View>
+      )}
+
+      {/* Reply Preview */}
+      {replyToMsg && (
+        <View
+          style={[
+            styles.replyBar,
+            { backgroundColor: theme.surface2, borderTopColor: theme.line },
+          ]}
+        >
+          <Ionicons name="arrow-undo-outline" size={15} color={theme.accentInk} />
+          <View style={{ flex: 1 }}>
+            <Text style={{ color: theme.accentInk, fontSize: 11.5, fontFamily: FONTS.bold }}>
+              {replyToMsg.from === 'me' ? 'Replying to yourself' : `Replying to ${contact.name}`}
+            </Text>
+            <Text
+              style={{ color: theme.muted, fontSize: 11.5, fontFamily: FONTS.regular }}
+              numberOfLines={1}
+            >
+              {replyToMsg.text || 'Meme'}
+            </Text>
+          </View>
+          <Pressable onPress={() => setReplyToMsg(null)} hitSlop={8}>
+            <Ionicons name="close-circle" size={18} color={theme.muted} />
+          </Pressable>
+        </View>
+      )}
+
+      {/* Staged Gallery Media */}
+      {stagedImage && (
+        <View
+          style={[
+            styles.stagedBar,
+            { backgroundColor: theme.surface2, borderTopColor: theme.line },
+          ]}
+        >
+          {stagedImage.mediaType === 'video' ? (
+            <View style={[styles.stagedThumb, { backgroundColor: theme.accentSoft, alignItems: 'center', justifyContent: 'center' }]}>
+              <Ionicons name="videocam" size={20} color={theme.accentInk} />
+            </View>
+          ) : (
+            <Image
+              source={{ uri: stagedImage.previewUri || stagedImage.dataUrl }}
+              style={styles.stagedThumb}
+            />
+          )}
+          <View style={{ flex: 1 }}>
+            <Text style={[styles.stagedName, { color: theme.ink }]} numberOfLines={1}>
+              {stagedImage.name}
+            </Text>
+          </View>
+          <Pressable onPress={() => setStagedImage(null)} hitSlop={8}>
+            <Ionicons name="close-circle" size={20} color={theme.muted} />
+          </Pressable>
+        </View>
+      )}
+
+      {/* Composer */}
+      <View
+        style={[
+          styles.composer,
+          {
+            backgroundColor: theme.surface,
+            borderTopColor: theme.line,
+            paddingBottom: !emojiPickerOpen ? Math.max(10, insets.bottom || 0) : 10,
+          },
+        ]}
+      >
+        <Pressable
+          onPress={() => {
+            setEmojiPickerOpen(false);
+            setExploreInitialItem(null);
+            setMemePickerOpen((prev) => !prev);
+          }}
+          style={({ pressed }) => [
+            styles.composerIconBtn,
+            {
+              backgroundColor: memePickerOpen ? theme.accentSoft : theme.surface2,
+              borderColor: memePickerOpen ? theme.accent : theme.line,
+            },
+            pressed && { opacity: 0.78 },
+          ]}
+          accessibilityLabel="Memes"
+        >
+          <Ionicons
+            name="images-outline"
+            size={21}
+            color={memePickerOpen ? theme.accentInk : theme.inkSecondary}
+          />
+        </Pressable>
+
+        <View
+          style={[
+            styles.typingBoxShell,
+            { backgroundColor: theme.surface2, borderColor: theme.line },
+          ]}
+        >
+          <Pressable
+            onPress={() => {
+              setMemePickerOpen(false);
+              if (emojiPickerOpen) {
+                pendingEmojiOpenRef.current = false;
+                setEmojiPickerOpen(false);
+                inputRef.current?.focus();
+              } else if (keyboardOpenRef.current) {
+                pendingEmojiOpenRef.current = true;
+                Keyboard.dismiss();
+              } else {
+                setEmojiPickerOpen(true);
+                setTimeout(() => listRef.current?.scrollToEnd({ animated: false }), 40);
+              }
+            }}
+            hitSlop={4}
+            style={({ pressed }) => [
+              styles.slotIconBtn,
+              emojiPickerOpen && { backgroundColor: theme.accentSoft },
+              pressed && { opacity: 0.72 },
+            ]}
+            accessibilityLabel={emojiPickerOpen ? 'Back to keyboard' : 'Emoji'}
+          >
+            <Ionicons
+              name={emojiPickerOpen ? 'keypad-outline' : 'happy-outline'}
+              size={21}
+              color={emojiPickerOpen ? theme.accentInk : theme.inkSecondary}
+            />
+          </Pressable>
+
+          <View style={styles.inputInner}>
+            <TextInput
+              ref={inputRef}
+              value={draft}
+              onChangeText={emitTyping}
+              multiline
+              scrollEnabled
+              textAlignVertical="top"
+              onFocus={() => {
+                pendingEmojiOpenRef.current = false;
+                setEmojiPickerOpen(false);
+                setTimeout(() => listRef.current?.scrollToEnd({ animated: true }), 120);
+              }}
+              placeholder={stagedImage ? 'Add caption...' : 'Message...'}
+              placeholderTextColor={theme.muted}
+              style={[styles.textInput, { color: theme.ink }]}
+            />
+          </View>
+
+          <Pressable
+            onPress={handlePickMedia}
+            disabled={uploadingMedia}
+            hitSlop={4}
+            style={({ pressed }) => [
+              styles.slotIconBtn,
+              pressed && { opacity: 0.72 },
+            ]}
+            accessibilityLabel="Attach media"
+          >
+            {uploadingMedia ? (
+              <ActivityIndicator size="small" color={theme.accent} />
+            ) : (
+              <Ionicons name="attach" size={21} color={theme.inkSecondary} />
+            )}
+          </Pressable>
+        </View>
+
+        <Pressable
+          onPress={handleSend}
+          disabled={!draft.trim() && !stagedImage}
+          style={[
+            styles.sendBtn,
+            {
+              backgroundColor: theme.accent,
+              opacity: draft.trim() || stagedImage ? 1 : 0.45,
+            },
+          ]}
+          accessibilityLabel="Send"
+        >
+          <Ionicons name="send" size={17} color="#ffffff" />
+        </Pressable>
+      </View>
+
+      {/* Inline Keyboard-Height Emoji Panel (keeps composer visible) */}
+      <FullEmojiPicker
+        inline
+        open={emojiPickerOpen}
+        height={keyboardHeight}
+        theme={theme}
+        onClose={() => setEmojiPickerOpen(false)}
+        onSelectEmoji={(emoji) => onDraftChange(`${draft}${emoji}`)}
+        onBackspace={() => {
+          const chars = Array.from(draft || '');
+          if (chars.length > 0) {
+            onDraftChange(chars.slice(0, -1).join(''));
+          }
+        }}
+        onSwitchToKeyboard={() => {
+          setEmojiPickerOpen(false);
+          setTimeout(() => inputRef.current?.focus(), 40);
+        }}
+      />
+
+      <ChatMemeExploreModal
+        visible={memePickerOpen}
+        activeContact={contact}
+        contacts={contacts}
+        memes={memes}
+        initialItem={exploreInitialItem}
+        apiUrl={apiUrl}
+        theme={theme}
+        savedPosts={savedPosts}
+        onToggleSavePost={onToggleSavePost}
+        onSendMeme={(url, mediaType) =>
+          onSendMeme(url, undefined, mediaType, buildReplyPayload())
+        }
+        onSendMemeToContact={(person, url, mediaType, caption) =>
+          onSendMemeToContact?.(person, url, mediaType, caption)
+        }
+        onOpenUserProfile={(person) => {
+          setMemePickerOpen(false);
+          setExploreInitialItem(null);
+          onOpenUserProfile?.(person);
+        }}
+        onClose={() => {
+          setMemePickerOpen(false);
+          setExploreInitialItem(null);
+        }}
+      />
+      <CallsModal
+        visible={Boolean(callState)}
+        peer={contact}
+        callType={callState?.type || 'audio'}
+        isMock={callState?.isMock !== false}
+        theme={theme}
+        apiUrl={apiUrl}
+        onEndCall={endCall}
+      />
+    </RootContainer>
+    </Animated.View>
+  );
+}
+
+const styles = StyleSheet.create({
+  container: {
+    flex: 1,
+  },
+  header: {
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    borderBottomWidth: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+  },
+  circleHeaderBtn: {
+    width: 38,
+    height: 38,
+    borderRadius: 19,
+    borderWidth: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  headerActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  headerPerson: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+  },
+  headerName: {
+    fontSize: 16,
+    fontFamily: FONTS.displayBold,
+    letterSpacing: -0.25,
+  },
+  headerStatus: {
+    fontSize: 11.5,
+    fontFamily: FONTS.semibold,
+  },
+  searchStrip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+    borderBottomWidth: 1,
+  },
+  searchStripInput: {
+    flex: 1,
+    fontSize: 13.5,
+    fontFamily: FONTS.regular,
+    paddingVertical: 0,
+  },
+  matchCount: {
+    fontSize: 11.5,
+    fontFamily: FONTS.bold,
+  },
+  messagesList: {
+    paddingHorizontal: 12,
+    paddingVertical: 14,
+  },
+  emptyChatBox: {
+    padding: 18,
+    borderRadius: 14,
+    borderWidth: 1,
+    marginTop: 12,
+    gap: 12,
+  },
+  icebreakersRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    justifyContent: 'center',
+    gap: 8,
+  },
+  icebreakerChip: {
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    borderRadius: 999,
+    borderWidth: 1,
+  },
+  msgRow: {
+    flexDirection: 'row',
+    alignItems: 'flex-end',
+    gap: 7,
+  },
+  msgRowThem: {
+    justifyContent: 'flex-start',
+  },
+  msgRowMe: {
+    justifyContent: 'flex-end',
+  },
+  avatarSlot: {
+    width: 28,
+    alignItems: 'center',
+  },
+  msgStack: {
+    maxWidth: '78%',
+    gap: 4,
+  },
+  sharedCard: {
+    width: 244,
+    borderRadius: 20,
+    borderWidth: 1,
+    overflow: 'hidden',
+  },
+  sharedMediaWrap: {
+    width: '100%',
+    height: 210,
+    overflow: 'hidden',
+  },
+  sharedMedia: {
+    width: '100%',
+    height: '100%',
+  },
+  sharedTypePill: {
+    position: 'absolute',
+    top: 10,
+    left: 10,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    borderRadius: 999,
+    backgroundColor: 'rgba(12, 14, 22, 0.7)',
+  },
+  sharedTypePillText: {
+    color: '#ffffff',
+    fontSize: 10.5,
+    fontFamily: FONTS.semibold,
+  },
+  playFrostedBtn: {
+    width: 52,
+    height: 52,
+    borderRadius: 26,
+    backgroundColor: 'rgba(255, 255, 255, 0.2)',
+    borderWidth: 1.5,
+    borderColor: 'rgba(255, 255, 255, 0.55)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  sharedCaptionFooter: {
+    paddingHorizontal: 12,
+    paddingVertical: 9,
+    borderTopWidth: StyleSheet.hairlineWidth,
+  },
+  sharedCaptionText: {
+    fontSize: 13.5,
+    fontFamily: FONTS.regular,
+    lineHeight: 19,
+  },
+  sharedMetaFooter: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: 11,
+    paddingVertical: 8,
+    borderTopWidth: StyleSheet.hairlineWidth,
+  },
+  sharedMetaText: {
+    flex: 1,
+    fontSize: 12,
+    fontFamily: FONTS.semibold,
+  },
+  memeBubble: {
+    width: 215,
+    height: 180,
+    borderRadius: 14,
+    borderWidth: 1,
+    overflow: 'hidden',
+    position: 'relative',
+  },
+  memeImg: {
+    width: '100%',
+    height: '100%',
+  },
+  videoMsgPoster: {
+    backgroundColor: '#12131c',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  playBubbleBtn: {
+    width: 48,
+    height: 48,
+    borderRadius: 24,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  videoExpandBadge: {
+    position: 'absolute',
+    right: 8,
+    bottom: 8,
+    width: 26,
+    height: 26,
+    borderRadius: 13,
+    backgroundColor: 'rgba(12, 14, 22, 0.72)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  textBubble: {
+    paddingVertical: 9,
+    paddingHorizontal: 13,
+    borderRadius: 18,
+  },
+  quoteBox: {
+    borderLeftWidth: 2.5,
+    borderRadius: 6,
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    marginBottom: 5,
+  },
+  bubbleText: {
+    fontSize: 14.5,
+    fontFamily: FONTS.regular,
+    lineHeight: 20,
+  },
+  reactionPill: {
+    alignSelf: 'flex-start',
+    borderWidth: 1,
+    borderRadius: 999,
+    paddingHorizontal: 7,
+    paddingVertical: 2,
+    marginTop: -2,
+  },
+  timeText: {
+    fontSize: 10.5,
+    fontFamily: FONTS.medium,
+    paddingHorizontal: 4,
+  },
+  msgActionBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    borderTopWidth: 1,
+  },
+  reactRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    flex: 1,
+  },
+  reactChip: {
+    paddingHorizontal: 7,
+    paddingVertical: 4,
+    borderRadius: 999,
+  },
+  replyActionBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 999,
+  },
+  tray: {
+    borderTopWidth: 1,
+    paddingVertical: 8,
+  },
+  emojiTray: {
+    paddingHorizontal: 12,
+    gap: 6,
+  },
+  emojiBtn: {
+    width: 38,
+    height: 38,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  replyBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+    borderTopWidth: 1,
+  },
+  stagedBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+    borderTopWidth: 1,
+  },
+  stagedThumb: {
+    width: 40,
+    height: 40,
+    borderRadius: 8,
+  },
+  stagedName: {
+    fontSize: 12.5,
+    fontFamily: FONTS.semibold,
+  },
+  composer: {
+    flexDirection: 'row',
+    alignItems: 'flex-end',
+    gap: 8,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    borderTopWidth: 1,
+  },
+  composerIconBtn: {
+    width: 44,
+    height: 44,
+    borderRadius: 22,
+    borderWidth: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  typingBoxShell: {
+    flex: 1,
+    minHeight: 44,
+    maxHeight: 118,
+    borderRadius: 22,
+    borderWidth: 1,
+    flexDirection: 'row',
+    alignItems: 'flex-end',
+    paddingHorizontal: 5,
+    paddingVertical: 4,
+    gap: 2,
+    overflow: 'hidden',
+  },
+  slotIconBtn: {
+    width: 34,
+    height: 34,
+    borderRadius: 17,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  inputInner: {
+    flex: 1,
+    minHeight: 34,
+    justifyContent: 'center',
+    paddingHorizontal: 4,
+    paddingVertical: 5,
+  },
+  textInput: {
+    fontSize: 14.5,
+    lineHeight: 20,
+    fontFamily: FONTS.regular,
+    minHeight: 22,
+    maxHeight: 96,
+    paddingTop: 0,
+    paddingBottom: 0,
+  },
+  sendBtn: {
+    width: 44,
+    height: 44,
+    borderRadius: 22,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+});
