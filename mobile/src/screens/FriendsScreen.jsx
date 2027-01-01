@@ -622,7 +622,7 @@ function CommunityHubRoom({
       }
       const result = await ImagePicker.launchCameraAsync({
         mediaTypes: ['images'],
-        quality: 0.85,
+        quality: 0.72,
         base64: true,
       });
       if (result.canceled || !result.assets?.[0]) return;
@@ -644,15 +644,39 @@ function CommunityHubRoom({
         setUploadingMedia(false);
         return;
       } catch {
-        // Fallback below
+        // Fallback to JSON base64 upload endpoint so DB stores a clean /media/uploads URL
+      }
+      if (asset.base64) {
+        try {
+          const mime = asset.mimeType || 'image/jpeg';
+          const b64Res = await fetch(`${apiUrl}/api/media/upload-base64`, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
+            },
+            body: JSON.stringify({
+              data_uri: `data:${mime};base64,${asset.base64}`,
+              filename: asset.fileName || 'club_photo.jpg',
+            }),
+          });
+          if (b64Res.ok) {
+            const saved = await b64Res.json();
+            if (saved?.url) {
+              setPostMediaUrl(saved.url);
+              setPostMediaType('image');
+              setUploadingMedia(false);
+              return;
+            }
+          }
+        } catch {
+          // Fall through to error message below
+        }
       }
       setUploadingMedia(false);
-      if (asset.base64) {
-        const mime = asset.mimeType || 'image/jpeg';
-        setPostMediaUrl(`data:${mime};base64,${asset.base64}`);
-      } else if (asset.uri) {
-        setPostMediaUrl(asset.uri);
-      }
+      setPostPreviewUri('');
+      setPostMediaUrl('');
+      setUploadError('Photo upload failed. Please try again.');
     } catch {
       setUploadingMedia(false);
       setUploadError('Could not open camera.');

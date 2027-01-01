@@ -890,9 +890,58 @@ def init_db() -> None:
             )
 
 
+def _migrate_inline_base64_media() -> None:
+    """Convert legacy data:image/... base64 blobs stored in DB URL columns into /media/uploads/... files."""
+    import hashlib
+
+    cache: dict[str, str] = {}
+
+    def _convert(raw_val: str) -> Optional[str]:
+        digest = hashlib.sha256(raw_val.encode("utf-8")).hexdigest()
+        if digest in cache:
+            return cache[digest]
+        saved = save_base64_image(raw_val)
+        if saved and saved.startswith("/media/uploads/"):
+            cache[digest] = saved
+            return saved
+        return None
+
+    targets = [
+        ("feed_posts", "id", "meme_url"),
+        ("post_media", "id", "url"),
+        ("stories", "id", "media_url"),
+        ("community_posts", "id", "media_url"),
+        ("messages", "id", "meme_url"),
+        ("users", "id", "avatar_url"),
+        ("users", "id", "banner_url"),
+        ("profiles", "user_id", "avatar_url"),
+        ("profiles", "user_id", "banner_url"),
+        ("communities", "id", "banner_url"),
+    ]
+    for table, pk_col, url_col in targets:
+        try:
+            with connect_db() as db:
+                rows = db.execute(
+                    f"SELECT {pk_col} AS pk, {url_col} AS val FROM {table} WHERE {url_col} LIKE 'data:image/%'"
+                ).fetchall()
+                for row in rows:
+                    val = row["val"]
+                    if not isinstance(val, str) or not val.startswith("data:image/"):
+                        continue
+                    new_url = _convert(val)
+                    if new_url:
+                        db.execute(
+                            f"UPDATE {table} SET {url_col}=? WHERE {pk_col}=?",
+                            (new_url, row["pk"]),
+                        )
+        except Exception:
+            continue
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     init_db()
+    _migrate_inline_base64_media()
     yield
 
 
@@ -924,6 +973,42 @@ async def _rate_limit(request, call_next):
 
 
 @app.middleware("http")
+async def _gzip_json_responses(request, call_next):
+    response = await call_next(request)
+    if (
+        response.status_code == 200
+        and "gzip" in (request.headers.get("accept-encoding") or "").lower()
+        and "content-encoding" not in response.headers
+        and (response.headers.get("content-type") or "").startswith("application/json")
+    ):
+        if hasattr(response, "body_iterator"):
+            chunks = []
+            async for chunk in response.body_iterator:
+                chunks.append(chunk)
+            raw = b"".join(chunks)
+        elif hasattr(response, "body") and isinstance(response.body, (bytes, bytearray)):
+            raw = bytes(response.body)
+        else:
+            return response
+        if len(raw) >= 1024:
+            import gzip
+            from fastapi.responses import Response
+
+            compressed = gzip.compress(raw, compresslevel=5)
+            headers = dict(response.headers)
+            headers["content-encoding"] = "gzip"
+            headers["content-length"] = str(len(compressed))
+            headers["vary"] = "Accept-Encoding"
+            return Response(content=compressed, status_code=200, headers=headers, media_type="application/json")
+        from fastapi.responses import Response
+
+        headers = dict(response.headers)
+        headers["content-length"] = str(len(raw))
+        return Response(content=raw, status_code=200, headers=headers, media_type="application/json")
+    return response
+
+
+@app.middleware("http")
 async def add_security_headers(request, call_next):
     response = await call_next(request)
     response.headers["X-Content-Type-Options"] = "nosniff"
@@ -940,6 +1025,11 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+_MEDIA_CACHE_HEADERS = {
+    "Cache-Control": "public, max-age=31536000, immutable",
+}
+
+
 @app.get("/media/uploads/{filename}")
 def serve_uploaded_media(filename: str):
     if not filename or Path(filename).name != filename or ".." in filename:
@@ -951,7 +1041,7 @@ def serve_uploaded_media(filename: str):
     ext = target_path.suffix.lower()
     guessed_mime = ALLOWED_IMAGE_EXTS.get(ext) or ALLOWED_VIDEO_EXTS.get(ext) or "application/octet-stream"
     if target_path.is_file():
-        return FileResponse(str(target_path), media_type=guessed_mime)
+        return FileResponse(str(target_path), media_type=guessed_mime, headers=_MEDIA_CACHE_HEADERS)
     # Restore from persistent media_blobs table (survives Render ephemeral disk resets)
     try:
         with connect_db() as db:
@@ -965,7 +1055,7 @@ def serve_uploaded_media(filename: str):
         raise HTTPException(status_code=404, detail="Media file not found")
     raw_bytes = bytes(row["data"])
     target_path.write_bytes(raw_bytes)
-    return FileResponse(str(target_path), media_type=row["content_type"] or guessed_mime)
+    return FileResponse(str(target_path), media_type=row["content_type"] or guessed_mime, headers=_MEDIA_CACHE_HEADERS)
 
 
 app.mount("/media", StaticFiles(directory=str(MEDIA_DIR)), name="media")
@@ -2444,6 +2534,11 @@ async def create_community_post(
     current_user: dict = Depends(require_user),
 ):
     media_url = payload.media_url.strip() if payload.media_url else None
+    if media_url and media_url.startswith("data:image/"):
+        saved_comm_media = save_base64_image(media_url)
+        if not saved_comm_media:
+            raise HTTPException(status_code=400, detail="Invalid media image data")
+        media_url = saved_comm_media
     if media_url and not validate_media_url(media_url):
         raise HTTPException(status_code=400, detail="Invalid media URL")
     created_at = utc_now_iso()
@@ -2649,6 +2744,11 @@ async def create_message(
 
     if not clean_text and not clean_meme:
         raise HTTPException(status_code=400, detail="Message cannot be empty")
+    if clean_meme and clean_meme.startswith("data:image/"):
+        saved_msg_media = save_base64_image(clean_meme)
+        if not saved_msg_media:
+            raise HTTPException(status_code=400, detail="Invalid media image data")
+        clean_meme = saved_msg_media
     if clean_meme and not is_safe_media_url(clean_meme):
         raise HTTPException(status_code=400, detail="Invalid media URL")
 
@@ -3113,8 +3213,16 @@ def _clean_media_items(
         source = [{"url": fallback_url, "media_type": fallback_type}]
     for idx, item in enumerate(source[:10]):
         url = str(item.get("url") or "").strip()
+        if url.startswith("data:image/"):
+            saved_url = save_base64_image(url)
+            if not saved_url:
+                raise HTTPException(status_code=400, detail=f"Invalid media image data at position {idx}")
+            url = saved_url
         if not url or not is_safe_media_url(url):
             raise HTTPException(status_code=400, detail=f"Invalid media URL at position {idx}")
+        thumb_url = item.get("thumb_url")
+        if isinstance(thumb_url, str) and thumb_url.strip().startswith("data:image/"):
+            thumb_url = save_base64_image(thumb_url.strip()) or None
         cleaned.append(
             {
                 "url": url,
@@ -3123,7 +3231,7 @@ def _clean_media_items(
                 "width": item.get("width"),
                 "height": item.get("height"),
                 "duration": item.get("duration"),
-                "thumb_url": item.get("thumb_url"),
+                "thumb_url": thumb_url,
             }
         )
     if not cleaned:
@@ -3708,6 +3816,11 @@ async def create_story(
 ):
     clean_caption = payload.caption.strip()
     clean_media = payload.media_url.strip() if payload.media_url else None
+    if clean_media and clean_media.startswith("data:image/"):
+        saved_story_media = save_base64_image(clean_media)
+        if not saved_story_media:
+            raise HTTPException(status_code=400, detail="Invalid story image data")
+        clean_media = saved_story_media
     if not clean_caption and not clean_media:
         raise HTTPException(status_code=400, detail="Add text or media to share a story")
     if clean_media and not is_safe_media_url(clean_media):

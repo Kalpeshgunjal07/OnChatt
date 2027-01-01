@@ -71,6 +71,13 @@ const STORAGE_KEYS = {
   PROFILE_BANNER_URL: 'onchatt_mobile_profile_banner_url',
   AUTH_TOKEN: 'onchatt_mobile_auth_token',
   AUTH_USER: 'onchatt_mobile_auth_user',
+  CACHE_USERS: 'onchatt_cache_users_v1',
+  CACHE_FEED: 'onchatt_cache_feed_v1',
+  CACHE_STORIES: 'onchatt_cache_stories_v1',
+  CACHE_COMMUNITIES: 'onchatt_cache_communities_v1',
+  CACHE_PREVIEWS: 'onchatt_cache_previews_v1',
+  CACHE_PROFILE: 'onchatt_cache_profile_v1',
+  CACHE_PERSONAL_POSTS: 'onchatt_cache_personal_posts_v1',
 };
 
 function normalizeContacts(users) {
@@ -89,6 +96,37 @@ function normalizeContacts(users) {
       follows_viewer: Boolean(u.follows_viewer),
     };
   });
+}
+
+function isInlineBase64(val) {
+  return typeof val === 'string' && val.startsWith('data:');
+}
+
+function sanitizePostsForCache(posts) {
+  if (!Array.isArray(posts)) return [];
+  return posts.slice(0, 25).map((p) => ({
+    ...p,
+    meme: isInlineBase64(p.meme) ? '' : p.meme,
+    avatar_url: isInlineBase64(p.avatar_url) ? '' : p.avatar_url,
+    media_items: Array.isArray(p.media_items)
+      ? p.media_items.map((m) => ({
+          ...m,
+          url: isInlineBase64(m.url) ? '' : m.url,
+          thumb_url: isInlineBase64(m.thumb_url) ? '' : m.thumb_url,
+        }))
+      : [],
+  }));
+}
+
+function safeCacheWrite(key, value) {
+  try {
+    const serialized = JSON.stringify(value);
+    if (serialized.length < 400_000) {
+      AsyncStorage.setItem(key, serialized).catch(() => {});
+    }
+  } catch {
+    // ignore serialization errors
+  }
 }
 
 function normalizeFeedPost(post, currentUserId) {
@@ -249,6 +287,13 @@ function OnChattMobileApp() {
   const inChatRoomRef = useRef(inChatRoom);
   const activeContactIdRef = useRef(activeContactId);
   const likedRef = useRef(liked);
+  const feedHasMoreRef = useRef(true);
+  const loadingMoreFeedRef = useRef(false);
+  const feedLengthRef = useRef(0);
+
+  useEffect(() => {
+    feedLengthRef.current = feed.length;
+  }, [feed.length]);
 
   useEffect(() => {
     likedRef.current = liked;
@@ -345,7 +390,7 @@ function OnChattMobileApp() {
     [currentUserId]
   );
 
-  // Load persisted mobile settings
+  // Load persisted mobile settings + instant stale-while-revalidate cache
   useEffect(() => {
     AsyncStorage.multiGet([
       STORAGE_KEYS.DARK,
@@ -358,6 +403,13 @@ function OnChattMobileApp() {
       STORAGE_KEYS.PROFILE_BANNER_URL,
       STORAGE_KEYS.AUTH_TOKEN,
       STORAGE_KEYS.AUTH_USER,
+      STORAGE_KEYS.CACHE_USERS,
+      STORAGE_KEYS.CACHE_FEED,
+      STORAGE_KEYS.CACHE_STORIES,
+      STORAGE_KEYS.CACHE_COMMUNITIES,
+      STORAGE_KEYS.CACHE_PREVIEWS,
+      STORAGE_KEYS.CACHE_PROFILE,
+      STORAGE_KEYS.CACHE_PERSONAL_POSTS,
     ])
       .then((entries) => {
         const map = Object.fromEntries(entries);
@@ -410,6 +462,53 @@ function OnChattMobileApp() {
           } catch {
             // Ignore malformed following cache
           }
+        }
+        // Instant paint from cached data before network responses arrive
+        if (map[STORAGE_KEYS.CACHE_USERS]) {
+          try {
+            const parsed = JSON.parse(map[STORAGE_KEYS.CACHE_USERS]);
+            if (Array.isArray(parsed) && parsed.length > 0) setContacts(normalizeContacts(parsed));
+          } catch { /* ignore */ }
+        }
+        if (map[STORAGE_KEYS.CACHE_FEED]) {
+          try {
+            const parsed = JSON.parse(map[STORAGE_KEYS.CACHE_FEED]);
+            if (Array.isArray(parsed) && parsed.length > 0) setFeed(parsed);
+          } catch { /* ignore */ }
+        }
+        if (map[STORAGE_KEYS.CACHE_STORIES]) {
+          try {
+            const parsed = JSON.parse(map[STORAGE_KEYS.CACHE_STORIES]);
+            if (Array.isArray(parsed) && parsed.length > 0) setStories(parsed);
+          } catch { /* ignore */ }
+        }
+        if (map[STORAGE_KEYS.CACHE_COMMUNITIES]) {
+          try {
+            const parsed = JSON.parse(map[STORAGE_KEYS.CACHE_COMMUNITIES]);
+            if (Array.isArray(parsed) && parsed.length > 0) setCommunities(parsed);
+          } catch { /* ignore */ }
+        }
+        if (map[STORAGE_KEYS.CACHE_PREVIEWS]) {
+          try {
+            const parsed = JSON.parse(map[STORAGE_KEYS.CACHE_PREVIEWS]);
+            if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+              setConversationsMap((prev) => (Object.keys(prev).length === 0 ? parsed : prev));
+            }
+          } catch { /* ignore */ }
+        }
+        if (map[STORAGE_KEYS.CACHE_PROFILE]) {
+          try {
+            const parsed = JSON.parse(map[STORAGE_KEYS.CACHE_PROFILE]);
+            if (parsed && typeof parsed === 'object') {
+              setProfile((prev) => ({ ...prev, ...parsed }));
+            }
+          } catch { /* ignore */ }
+        }
+        if (map[STORAGE_KEYS.CACHE_PERSONAL_POSTS]) {
+          try {
+            const parsed = JSON.parse(map[STORAGE_KEYS.CACHE_PERSONAL_POSTS]);
+            if (Array.isArray(parsed) && parsed.length > 0) setPersonalFeed(parsed);
+          } catch { /* ignore */ }
         }
       })
       .catch(() => {})
@@ -474,122 +573,194 @@ function OnChattMobileApp() {
   const handleLogout = useCallback(() => {
     setAuthToken('');
     setCurrentUserId('');
-    AsyncStorage.multiRemove([STORAGE_KEYS.AUTH_TOKEN, STORAGE_KEYS.AUTH_USER]).catch(() => {});
+    setConversationsMap({});
+    setNotifications([]);
+    setPersonalFeed([]);
+    AsyncStorage.multiRemove([
+      STORAGE_KEYS.AUTH_TOKEN,
+      STORAGE_KEYS.AUTH_USER,
+      STORAGE_KEYS.CACHE_PREVIEWS,
+      STORAGE_KEYS.CACHE_PROFILE,
+      STORAGE_KEYS.CACHE_PERSONAL_POSTS,
+    ]).catch(() => {});
     setSettingsVisible(false);
   }, []);
 
-  // Hydrate initial users, feed, and profile from FastAPI backend
+  // Hydrate initial users, feed, and profile from FastAPI backend (decoupled, non-blocking)
   useEffect(() => {
+    if (!authHydrated) return undefined;
     let active = true;
+    const markOnline = () => {
+      if (active) setBackendOnline(true);
+    };
 
-    Promise.all([
-      authFetch(`${apiUrl}/api/users?viewer_id=${currentUserId}`)
-        .then((r) => (r.ok ? r.json() : null))
-        .catch(() => null),
-      authFetch(`${apiUrl}/api/feed?limit=700`)
-        .then((r) => (r.ok ? r.json() : null))
-        .catch(() => null),
-      authFetch(`${apiUrl}/api/profile/${currentUserId}`)
-        .then((r) => (r.ok ? r.json() : null))
-        .catch(() => null),
-      authFetch(`${apiUrl}/api/profile/${currentUserId}/posts?limit=100`)
-        .then((r) => (r.ok ? r.json() : null))
-        .catch(() => null),
-      authFetch(`${apiUrl}/api/follows/${currentUserId}`)
-        .then((r) => (r.ok ? r.json() : null))
-        .catch(() => null),
-      authFetch(`${apiUrl}/api/communities?viewer_id=${currentUserId}`)
-        .then((r) => (r.ok ? r.json() : null))
-        .catch(() => null),
-      authFetch(`${apiUrl}/api/stories?viewer_id=${currentUserId}`)
-        .then((r) => (r.ok ? r.json() : null))
-        .catch(() => null),
-      authToken
-        ? authFetch(`${apiUrl}/api/notifications`)
-            .then((r) => (r.ok ? r.json() : null))
-            .catch(() => null)
-        : Promise.resolve(null),
-      authToken
-        ? authFetch(`${apiUrl}/api/conversations/previews`)
-            .then((r) => (r.ok ? r.json() : null))
-            .catch(() => null)
-        : Promise.resolve(null),
-    ]).then(([users, posts, loadedProfile, loadedPersonalPosts, followsData, loadedCommunities, loadedStories, loadedNotifs, loadedPreviews]) => {
-      if (!active) return;
+    const normalizePost = (post) => ({
+      ...post,
+      isBackend: true,
+      media_type: post.media_type || (isVideoMedia(post.meme) ? 'video' : 'image'),
+      category:
+        post.category &&
+        !['trending', 'relatable'].includes(String(post.category).toLowerCase())
+          ? post.category
+          : post.media_type === 'video'
+            ? 'Video'
+            : 'Image',
+      sampleComments: Array.isArray(post.sampleComments) ? post.sampleComments : [],
+    });
 
-      const isOnline = Boolean(
-        users || posts || loadedProfile || loadedPersonalPosts || followsData || loadedCommunities || loadedStories
-      );
-      setBackendOnline(isOnline);
+    const usersPromise = authFetch(`${apiUrl}/api/users?viewer_id=${encodeURIComponent(currentUserId)}`)
+      .then((r) => (r.ok ? r.json() : null))
+      .catch(() => null);
 
-      if (loadedNotifs && Array.isArray(loadedNotifs.items)) {
-        setNotifications(loadedNotifs.items);
-      }
+    usersPromise.then((users) => {
+      if (!active || !Array.isArray(users) || users.length === 0) return;
+      markOnline();
+      setContacts(normalizeContacts(users));
+      safeCacheWrite(STORAGE_KEYS.CACHE_USERS, users);
+    });
 
-      if (loadedPreviews && typeof loadedPreviews === 'object') {
-        const mySecret = e2eeKeyPairRef.current?.secretKey;
-        const userList = Array.isArray(users) ? users : contactsRef.current;
-        setConversationsMap((prev) => {
-          const next = { ...prev };
-          Object.entries(loadedPreviews).forEach(([peerId, p]) => {
-            if (!p || (Array.isArray(next[peerId]) && next[peerId].length > 1)) {
-              return;
-            }
-            const peer = userList.find((u) => u.id === peerId);
-            const decryptedText =
-              p.text && peer?.public_key && mySecret
-                ? decryptMessageText(p.text, peer.public_key, mySecret)
-                : p.text;
-            next[peerId] = [
-              {
-                ...p,
-                text: decryptedText,
-              },
-            ];
-          });
-          return next;
-        });
-      }
-
-      if (Array.isArray(loadedStories) && loadedStories.length > 0) {
+    authFetch(`${apiUrl}/api/stories?viewer_id=${encodeURIComponent(currentUserId)}`)
+      .then((r) => (r.ok ? r.json() : null))
+      .catch(() => null)
+      .then((loadedStories) => {
+        if (!active || !Array.isArray(loadedStories)) return;
+        markOnline();
         setStories(loadedStories);
-      }
+        safeCacheWrite(STORAGE_KEYS.CACHE_STORIES, loadedStories);
+      });
 
-      if (Array.isArray(users) && users.length > 0) {
-        setContacts(normalizeContacts(users));
-      }
-
-      if (Array.isArray(loadedCommunities) && loadedCommunities.length > 0) {
+    authFetch(`${apiUrl}/api/communities?viewer_id=${encodeURIComponent(currentUserId)}`)
+      .then((r) => (r.ok ? r.json() : null))
+      .catch(() => null)
+      .then((loadedCommunities) => {
+        if (!active || !Array.isArray(loadedCommunities)) return;
+        markOnline();
         setCommunities(loadedCommunities);
-      }
+        safeCacheWrite(STORAGE_KEYS.CACHE_COMMUNITIES, loadedCommunities);
+      });
 
-      if (followsData && Array.isArray(followsData.following_ids)) {
-        const nextSet = new Set(followsData.following_ids);
-        setFollowingIds(nextSet);
-        AsyncStorage.setItem(
-          STORAGE_KEYS.FOLLOWING,
-          JSON.stringify(followsData.following_ids)
-        ).catch(() => {});
-      }
-      if (followsData && Array.isArray(followsData.follower_ids)) {
-        setFollowerIds(new Set(followsData.follower_ids));
-      }
+    if (currentUserId) {
+      authFetch(`${apiUrl}/api/follows/${encodeURIComponent(currentUserId)}`)
+        .then((r) => (r.ok ? r.json() : null))
+        .catch(() => null)
+        .then((followsData) => {
+          if (!active || !followsData) return;
+          markOnline();
+          if (Array.isArray(followsData.following_ids)) {
+            setFollowingIds(new Set(followsData.following_ids));
+            AsyncStorage.setItem(
+              STORAGE_KEYS.FOLLOWING,
+              JSON.stringify(followsData.following_ids)
+            ).catch(() => {});
+          }
+          if (Array.isArray(followsData.follower_ids)) {
+            setFollowerIds(new Set(followsData.follower_ids));
+          }
+        });
 
-      if (Array.isArray(posts)) {
-        const backendPosts = posts.map((post) => ({
-          ...post,
-          isBackend: true,
-          media_type: post.media_type || (isVideoMedia(post.meme) ? 'video' : 'image'),
-          category:
-            post.category &&
-            !['trending', 'relatable'].includes(String(post.category).toLowerCase())
-              ? post.category
-              : post.media_type === 'video'
-              ? 'Video'
-              : 'Image',
-          sampleComments: Array.isArray(post.sampleComments) ? post.sampleComments : [],
-        }));
+      authFetch(`${apiUrl}/api/profile/${encodeURIComponent(currentUserId)}`)
+        .then((r) => (r.ok ? r.json() : null))
+        .catch(() => null)
+        .then((loadedProfile) => {
+          if (!active || !loadedProfile) return;
+          markOnline();
+          setProfile((prev) => {
+            const next = {
+              ...prev,
+              name: loadedProfile.name || prev.name,
+              handle: loadedProfile.handle || prev.handle,
+              bio: loadedProfile.bio || prev.bio,
+              link: loadedProfile.link || prev.link,
+              avatar: loadedProfile.avatar || prev.avatar,
+              avatar_url:
+                loadedProfile.avatar_url !== undefined
+                  ? loadedProfile.avatar_url
+                  : prev.avatar_url,
+              banner_url:
+                loadedProfile.banner_url !== undefined
+                  ? loadedProfile.banner_url
+                  : prev.banner_url,
+              color: loadedProfile.color || prev.color,
+              role: loadedProfile.role || prev.role,
+              verified:
+                typeof loadedProfile.verified === 'boolean'
+                  ? loadedProfile.verified
+                  : prev.verified,
+            };
+            safeCacheWrite(STORAGE_KEYS.CACHE_PROFILE, next);
+            return next;
+          });
+        });
+
+      authFetch(`${apiUrl}/api/profile/${encodeURIComponent(currentUserId)}/posts?limit=30`)
+        .then((r) => (r.ok ? r.json() : null))
+        .catch(() => null)
+        .then((loadedPersonalPosts) => {
+          if (!active || !Array.isArray(loadedPersonalPosts)) return;
+          markOnline();
+          const mapped = loadedPersonalPosts.map((post) => ({
+            ...normalizePost(post),
+            author_id: post.author_id || currentUserId,
+          }));
+          setPersonalFeed(mapped);
+          safeCacheWrite(STORAGE_KEYS.CACHE_PERSONAL_POSTS, sanitizePostsForCache(mapped));
+        });
+    }
+
+    if (authToken) {
+      authFetch(`${apiUrl}/api/notifications`)
+        .then((r) => (r.ok ? r.json() : null))
+        .catch(() => null)
+        .then((loadedNotifs) => {
+          if (!active || !loadedNotifs || !Array.isArray(loadedNotifs.items)) return;
+          markOnline();
+          setNotifications(loadedNotifs.items);
+        });
+
+      authFetch(`${apiUrl}/api/conversations/previews`)
+        .then((r) => (r.ok ? r.json() : null))
+        .catch(() => null)
+        .then(async (loadedPreviews) => {
+          if (!active || !loadedPreviews || typeof loadedPreviews !== 'object') return;
+          markOnline();
+          const mySecret = e2eeKeyPairRef.current?.secretKey;
+          const userList = (await usersPromise) || contactsRef.current;
+          if (!active) return;
+          const previewCache = {};
+          setConversationsMap((prev) => {
+            const next = { ...prev };
+            Object.entries(loadedPreviews).forEach(([peerId, p]) => {
+              if (!p) return;
+              const isSelf =
+                String(peerId).toLowerCase() === String(currentUserId || '').toLowerCase();
+              const peer = !isSelf ? userList.find((u) => u.id === peerId) : null;
+              const decryptedText =
+                !isSelf && p.text && peer?.public_key && mySecret
+                  ? decryptMessageText(p.text, peer.public_key, mySecret)
+                  : p.text;
+              const entry = [{ ...p, text: decryptedText }];
+              previewCache[peerId] = entry;
+              if (Array.isArray(next[peerId]) && next[peerId].length > 1) {
+                return;
+              }
+              next[peerId] = entry;
+            });
+            return next;
+          });
+          safeCacheWrite(STORAGE_KEYS.CACHE_PREVIEWS, previewCache);
+        });
+    }
+
+    authFetch(`${apiUrl}/api/feed?limit=30`)
+      .then((r) => (r.ok ? r.json() : null))
+      .catch(() => null)
+      .then((posts) => {
+        if (!active || !Array.isArray(posts)) return;
+        markOnline();
+        feedHasMoreRef.current = posts.length >= 30;
+        const backendPosts = posts.map(normalizePost);
         setFeed(backendPosts);
+        safeCacheWrite(STORAGE_KEYS.CACHE_FEED, sanitizePostsForCache(backendPosts));
         const feedMemes = backendPosts
           .filter((p) => p.meme)
           .map((p) => ({
@@ -609,59 +780,12 @@ function OnChattMobileApp() {
             return [...feedMemes, ...prev.filter((m) => !seen.has(m.url))];
           });
         }
-      }
-
-      if (Array.isArray(loadedPersonalPosts)) {
-        setPersonalFeed(
-          loadedPersonalPosts.map((post) => ({
-            ...post,
-            author_id: post.author_id || currentUserId,
-            isBackend: true,
-            media_type: post.media_type || (isVideoMedia(post.meme) ? 'video' : 'image'),
-            category:
-              post.category &&
-              !['trending', 'relatable'].includes(String(post.category).toLowerCase())
-                ? post.category
-                : post.media_type === 'video'
-                ? 'Video'
-                : 'Image',
-            sampleComments: Array.isArray(post.sampleComments) ? post.sampleComments : [],
-          }))
-        );
-      }
-
-      if (loadedProfile) {
-        setProfile((prev) => ({
-          ...prev,
-          name: loadedProfile.name || prev.name,
-          handle: loadedProfile.handle || prev.handle,
-          bio: loadedProfile.bio || prev.bio,
-          link: loadedProfile.link || prev.link,
-          avatar: loadedProfile.avatar || prev.avatar,
-          avatar_url:
-            loadedProfile.avatar_url !== undefined
-              ? loadedProfile.avatar_url
-              : prev.avatar_url,
-          banner_url:
-            loadedProfile.banner_url !== undefined
-              ? loadedProfile.banner_url
-              : prev.banner_url,
-          color: loadedProfile.color || prev.color,
-          role: loadedProfile.role || prev.role,
-          verified:
-            typeof loadedProfile.verified === 'boolean'
-              ? loadedProfile.verified
-              : prev.verified,
-        }));
-      }
-
-      // Dynamic content only: memePool is populated strictly from real OnChatt backend posts
-    });
+      });
 
     return () => {
       active = false;
     };
-  }, [apiUrl, authFetch, currentUserId, authToken]);
+  }, [apiUrl, authFetch, authHydrated, currentUserId, authToken]);
 
   // Fetch conversation history when entering a chat
   useEffect(() => {
@@ -2057,30 +2181,66 @@ function OnChattMobileApp() {
     [apiUrl, authFetch, likedComments]
   );
 
-  const handleLoadMore = useCallback(() => {
-    setLoadingMoreFeed(false);
-  }, []);
+  const handleLoadMore = useCallback(async () => {
+    if (loadingMoreFeedRef.current || !feedHasMoreRef.current) return;
+    loadingMoreFeedRef.current = true;
+    setLoadingMoreFeed(true);
+    try {
+      const offset = feedLengthRef.current;
+      const res = await authFetch(`${apiUrl}/api/feed?limit=30&offset=${offset}`)
+        .then((r) => (r.ok ? r.json() : null))
+        .catch(() => null);
+      if (Array.isArray(res)) {
+        feedHasMoreRef.current = res.length >= 30;
+        if (res.length > 0) {
+          setFeed((prev) => {
+            const existingIds = new Set(prev.map((p) => String(p.id)));
+            const added = res
+              .filter((p) => !existingIds.has(String(p.id)))
+              .map((post) => ({
+                ...post,
+                isBackend: true,
+                media_type: post.media_type || (isVideoMedia(post.meme) ? 'video' : 'image'),
+                category:
+                  post.category &&
+                  !['trending', 'relatable'].includes(String(post.category).toLowerCase())
+                    ? post.category
+                    : post.media_type === 'video'
+                      ? 'Video'
+                      : 'Image',
+                sampleComments: Array.isArray(post.sampleComments) ? post.sampleComments : [],
+              }));
+            return added.length > 0 ? [...prev, ...added] : prev;
+          });
+        }
+      }
+    } finally {
+      loadingMoreFeedRef.current = false;
+      setLoadingMoreFeed(false);
+    }
+  }, [apiUrl, authFetch]);
 
   const handleRefreshFeed = useCallback(async () => {
     setRefreshingFeed(true);
     try {
-      const res = await authFetch(`${apiUrl}/api/feed?limit=700`).then((r) => (r.ok ? r.json() : null)).catch(() => null);
+      const res = await authFetch(`${apiUrl}/api/feed?limit=30`).then((r) => (r.ok ? r.json() : null)).catch(() => null);
       if (Array.isArray(res)) {
-        setFeed(
-          res.map((post) => ({
-            ...post,
-            isBackend: true,
-            media_type: post.media_type || (isVideoMedia(post.meme) ? 'video' : 'image'),
-            category:
-              post.category &&
-              !['trending', 'relatable'].includes(String(post.category).toLowerCase())
-                ? post.category
-                : post.media_type === 'video'
-                ? 'Video'
-                : 'Image',
-            sampleComments: Array.isArray(post.sampleComments) ? post.sampleComments : [],
-          }))
-        );
+        feedHasMoreRef.current = res.length >= 30;
+        const mapped = res.map((post) => ({
+          ...post,
+          isBackend: true,
+          media_type: post.media_type || (isVideoMedia(post.meme) ? 'video' : 'image'),
+          category:
+            post.category &&
+            !['trending', 'relatable'].includes(String(post.category).toLowerCase())
+              ? post.category
+              : post.media_type === 'video'
+              ? 'Video'
+              : 'Image',
+          sampleComments: Array.isArray(post.sampleComments) ? post.sampleComments : [],
+        }));
+        setFeed(mapped);
+        safeCacheWrite(STORAGE_KEYS.CACHE_FEED, sanitizePostsForCache(mapped));
         setLocalCommentsByPost((prev) => {
           const next = {};
           Object.entries(prev).forEach(([pid, list]) => {
@@ -2148,29 +2308,34 @@ function OnChattMobileApp() {
   const handleRefreshProfile = useCallback(async () => {
     setRefreshingProfile(true);
     try {
-      const [loadedProfile, loadedPersonalPosts, followsData, loadedComms, posts] = await Promise.all([
+      const [loadedProfile, loadedPersonalPosts, followsData, loadedComms] = await Promise.all([
         authFetch(`${apiUrl}/api/profile/${encodeURIComponent(currentUserId)}`).then((r) => (r.ok ? r.json() : null)).catch(() => null),
-        authFetch(`${apiUrl}/api/profile/${encodeURIComponent(currentUserId)}/posts?limit=100`).then((r) => (r.ok ? r.json() : null)).catch(() => null),
+        authFetch(`${apiUrl}/api/profile/${encodeURIComponent(currentUserId)}/posts?limit=30`).then((r) => (r.ok ? r.json() : null)).catch(() => null),
         authFetch(`${apiUrl}/api/follows/${encodeURIComponent(currentUserId)}`).then((r) => (r.ok ? r.json() : null)).catch(() => null),
         authFetch(`${apiUrl}/api/communities?viewer_id=${encodeURIComponent(currentUserId)}`).then((r) => (r.ok ? r.json() : null)).catch(() => null),
-        authFetch(`${apiUrl}/api/feed?limit=700`).then((r) => (r.ok ? r.json() : null)).catch(() => null),
       ]);
       if (loadedProfile) {
-        setProfile((prev) => ({
-          ...prev,
-          name: loadedProfile.name || prev.name,
-          handle: loadedProfile.handle || prev.handle,
-          bio: loadedProfile.bio ?? prev.bio,
-          link: loadedProfile.link ?? prev.link,
-          avatar: loadedProfile.avatar || prev.avatar,
-          avatar_url: loadedProfile.avatar_url !== undefined ? loadedProfile.avatar_url : prev.avatar_url,
-          banner_url: loadedProfile.banner_url !== undefined ? loadedProfile.banner_url : prev.banner_url,
-          color: loadedProfile.color || prev.color,
-          role: loadedProfile.role || prev.role,
-        }));
+        setProfile((prev) => {
+          const next = {
+            ...prev,
+            name: loadedProfile.name || prev.name,
+            handle: loadedProfile.handle || prev.handle,
+            bio: loadedProfile.bio ?? prev.bio,
+            link: loadedProfile.link ?? prev.link,
+            avatar: loadedProfile.avatar || prev.avatar,
+            avatar_url: loadedProfile.avatar_url !== undefined ? loadedProfile.avatar_url : prev.avatar_url,
+            banner_url: loadedProfile.banner_url !== undefined ? loadedProfile.banner_url : prev.banner_url,
+            color: loadedProfile.color || prev.color,
+            role: loadedProfile.role || prev.role,
+          };
+          safeCacheWrite(STORAGE_KEYS.CACHE_PROFILE, next);
+          return next;
+        });
       }
       if (Array.isArray(loadedPersonalPosts)) {
-        setPersonalFeed(loadedPersonalPosts.map((p) => normalizeFeedPost(p, currentUserId)));
+        const mapped = loadedPersonalPosts.map((p) => normalizeFeedPost(p, currentUserId));
+        setPersonalFeed(mapped);
+        safeCacheWrite(STORAGE_KEYS.CACHE_PERSONAL_POSTS, sanitizePostsForCache(mapped));
       }
       if (followsData && Array.isArray(followsData.following_ids)) {
         setFollowingIds(new Set(followsData.following_ids));
@@ -2178,8 +2343,10 @@ function OnChattMobileApp() {
       if (followsData && Array.isArray(followsData.follower_ids)) {
         setFollowerIds(new Set(followsData.follower_ids));
       }
-      if (Array.isArray(loadedComms)) setCommunities(loadedComms);
-      if (Array.isArray(posts)) setFeed(posts.map((p) => normalizeFeedPost(p, currentUserId)));
+      if (Array.isArray(loadedComms)) {
+        setCommunities(loadedComms);
+        safeCacheWrite(STORAGE_KEYS.CACHE_COMMUNITIES, loadedComms);
+      }
     } finally {
       setRefreshingProfile(false);
     }
