@@ -259,12 +259,22 @@ async def delete_community_post(
         except Exception:
             pass
         db.execute("DELETE FROM community_posts WHERE id=?", (post_id,))
+        remaining_count = db.execute(
+            "SELECT COUNT(*) FROM community_posts WHERE community_id=?",
+            (post["community_id"],),
+        ).fetchone()[0]
 
     await broadcast_ws(
         {
             "type": "community_post_deleted",
             "post_id": post_id,
             "community_id": post["community_id"],
+            "posts_count": remaining_count,
         }
     )
-    return {"deleted": True, "id": post_id, "community_id": post["community_id"]}
+    return {
+        "deleted": True,
+        "id": post_id,
+        "community_id": post["community_id"],
+        "posts_count": remaining_count,
+    }

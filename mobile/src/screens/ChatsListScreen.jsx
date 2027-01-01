@@ -16,7 +16,7 @@ import {
   GreetingHeader,
 } from '../components/BentoCards';
 import { StoriesBar } from '../components/StoriesBar';
-import { groupStoriesByAuthor } from '../data/followUtils';
+import { getChatConnectionMeta, groupStoriesByAuthor } from '../data/followUtils';
 import { DEFAULT_API_URL, CURRENT_USER_ID, isVideoMedia } from '../data/seedData';
 import { FONTS } from '../theme/fonts';
 
@@ -46,6 +46,8 @@ export function ChatsListScreen({
   activeContactId,
   mutedIds,
   typingByPeer = {},
+  followingIds,
+  followerIds,
   profile,
   currentUserId,
   stories = [],
@@ -55,6 +57,7 @@ export function ChatsListScreen({
   onRefresh,
   onSelectContact,
   onOpenNewChat,
+  onOpenSavedMessages,
   onOpenNotifications,
   unreadNotifications = 0,
   onOpenAddStory,
@@ -65,11 +68,18 @@ export function ChatsListScreen({
   const [filterMode, setFilterMode] = useState('All');
 
   const normalizedQuery = searchQuery.trim().toLowerCase();
-  const unreadTotal = contacts.filter((c) => (c.unread || 0) > 0).length;
   const storyViewerId = currentUserId || profile?.id || CURRENT_USER_ID;
   const { ownGroup, otherGroups } = groupStoriesByAuthor(stories, storyViewerId);
 
-  const visibleContacts = contacts
+  const connectedContacts = contacts.filter(
+    (person) =>
+      getChatConnectionMeta(person, followingIds, followerIds, storyViewerId).isConnected
+  );
+  const unreadTotal = connectedContacts.filter((c) => (c.unread || 0) > 0).length;
+  const savedThread = conversationsMap[storyViewerId] || [];
+  const hasSavedItems = savedThread.length > 0;
+
+  const visibleContacts = connectedContacts
     .filter((person) => {
       const thread = conversationsMap[person.id] || [];
       const hasMessages = thread.length > 0;
@@ -82,9 +92,9 @@ export function ChatsListScreen({
       if (!normalizedQuery) return true;
       const lastText = thread[thread.length - 1]?.text || '';
       return (
-        person.name.toLowerCase().includes(normalizedQuery) ||
-        person.handle.toLowerCase().includes(normalizedQuery) ||
-        lastText.toLowerCase().includes(normalizedQuery)
+        String(person.name || '').toLowerCase().includes(normalizedQuery) ||
+        String(person.handle || '').toLowerCase().includes(normalizedQuery) ||
+        String(lastText).toLowerCase().includes(normalizedQuery)
       );
     })
     .sort((a, b) => {
@@ -120,6 +130,14 @@ export function ChatsListScreen({
         theme={theme}
         rightAction={
           <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+            <View style={{ position: 'relative' }}>
+              <CircleOutlineButton
+                icon={hasSavedItems ? 'bookmark' : 'bookmark-outline'}
+                onPress={onOpenSavedMessages}
+                theme={theme}
+                accessibilityLabel="Saved messages"
+              />
+            </View>
             <View style={{ position: 'relative' }}>
               <CircleOutlineButton
                 icon="notifications-outline"
@@ -187,7 +205,7 @@ export function ChatsListScreen({
 
       <View style={styles.filterRow}>
         {[
-          { key: 'All', count: contacts.length },
+          { key: 'All', count: connectedContacts.length },
           { key: 'Unread', count: unreadTotal },
         ].map((tab) => {
             const active = filterMode === tab.key;
@@ -198,8 +216,8 @@ export function ChatsListScreen({
                 style={[
                   styles.filterChip,
                   {
-                    backgroundColor: active ? theme.heroBg || '#141517' : theme.surface,
-                    borderColor: active ? theme.heroBg || '#141517' : theme.line,
+                    backgroundColor: 'transparent',
+                    borderColor: active ? theme.ink : theme.line,
                     borderWidth: 1,
                   },
                 ]}
@@ -207,7 +225,7 @@ export function ChatsListScreen({
                 <Text
                   style={[
                     styles.filterText,
-                    { color: active ? theme.heroInk || '#FFFFFF' : theme.muted },
+                    { color: active ? theme.ink : theme.muted },
                   ]}
                 >
                   {tab.key}
@@ -218,7 +236,7 @@ export function ChatsListScreen({
                       styles.filterPill,
                       {
                         backgroundColor: active
-                          ? theme.heroAccent || '#22C55E'
+                          ? theme.accentSoft
                           : theme.surface2,
                       },
                     ]}
@@ -227,7 +245,7 @@ export function ChatsListScreen({
                       style={{
                         fontSize: 10,
                         fontFamily: FONTS.bold,
-                        color: active ? '#141517' : theme.inkSecondary,
+                        color: active ? theme.accentInk : theme.inkSecondary,
                       }}
                     >
                       {tab.count}
@@ -263,21 +281,37 @@ export function ChatsListScreen({
         )}
         ListEmptyComponent={
           <View style={styles.emptyBox}>
+            <Ionicons
+              name={normalizedQuery || filterMode === 'Unread' ? 'search-outline' : 'chatbubbles-outline'}
+              size={30}
+              color={theme.muted}
+            />
+            <Text style={[styles.emptyTitle, { color: theme.ink }]}>
+              {normalizedQuery || filterMode === 'Unread'
+                ? 'No chats found'
+                : 'No chats yet'}
+            </Text>
             <Text style={[styles.emptyText, { color: theme.muted }]}>
-              No chats found.
+              {normalizedQuery || filterMode === 'Unread'
+                ? 'Try clearing your search or filter.'
+                : 'Only your followers and people you follow can chat with you here.'}
             </Text>
             <Pressable
               onPress={() => {
-                setFilterMode('All');
-                setSearchQuery('');
+                if (normalizedQuery || filterMode === 'Unread') {
+                  setFilterMode('All');
+                  setSearchQuery('');
+                } else {
+                  onOpenNewChat?.();
+                }
               }}
               style={[
                 styles.resetBtn,
-                { backgroundColor: theme.accentSoft, borderColor: theme.accentBorder },
+                { backgroundColor: 'transparent', borderColor: theme.accentBorder },
               ]}
             >
-              <Text style={{ color: theme.accentInk, fontSize: 12, fontFamily: FONTS.bold }}>
-                Reset
+              <Text style={{ color: theme.accentInk, fontSize: 12.5, fontFamily: FONTS.bold }}>
+                {normalizedQuery || filterMode === 'Unread' ? 'Reset' : 'Start a chat'}
               </Text>
             </Pressable>
           </View>
@@ -467,10 +501,16 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 12,
   },
+  emptyTitle: {
+    fontSize: 15,
+    fontFamily: FONTS.displayBold,
+    textAlign: 'center',
+  },
   emptyText: {
-    fontSize: 13.5,
+    fontSize: 13,
     fontFamily: FONTS.regular,
     textAlign: 'center',
+    maxWidth: 260,
   },
   resetBtn: {
     paddingVertical: 8,

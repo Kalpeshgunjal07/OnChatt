@@ -21,6 +21,7 @@ import * as ImagePicker from 'expo-image-picker';
 import { Ionicons } from '@expo/vector-icons';
 import { VideoMemePlayer } from './VideoMemePlayer';
 import { FONTS } from '../theme/fonts';
+import { uploadMediaFile } from '../api/mediaUpload';
 import { STORY_SWATCHES, isVideoMedia, resolveMediaUrl } from '../data/seedData';
 
 const STORY_FILTERS = [
@@ -88,8 +89,10 @@ export function InstagramStoryCreator({
   const [textAlignIdx, setTextAlignIdx] = useState(0);
   const [textPillMode, setTextPillMode] = useState(1); // 0=none, 1=dark, 2=solid
   const [uploading, setUploading] = useState(false);
+  const [uploadProgress, setUploadProgress] = useState(0);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
+  const [lastAsset, setLastAsset] = useState(null);
 
   // Draggable text overlay inside editor
   const [textPos] = useState(() => new Animated.ValueXY({ x: 0, y: 0 }));
@@ -192,11 +195,15 @@ export function InstagramStoryCreator({
       const isVid =
         asset.type === 'video' ||
         asset.mediaType === 'video' ||
-        isVideoMedia(asset.uri);
+        String(asset.mimeType || '').toLowerCase().startsWith('video/') ||
+        isVideoMedia(asset.uri) ||
+        isVideoMedia(asset.fileName || '');
+      setLastAsset(asset);
       setUploading(true);
+      setUploadProgress(0);
       setError('');
       setPreviewUri(asset.uri);
-      setMediaUrl(asset.uri);
+      setMediaUrl('');
       setMediaType(isVid ? 'video' : 'image');
       setSelectedFilter('normal');
       setShowFilters(false);
@@ -206,38 +213,20 @@ export function InstagramStoryCreator({
       setEditorOpen(true);
 
       try {
-        const formData = new FormData();
-        const rawName = asset.fileName || asset.filename || '';
-        const fallbackExt = isVid ? '.mp4' : '.jpg';
-        const safeName = rawName && /\.[a-z0-9]+$/i.test(rawName)
-          ? rawName
-          : `${isVid ? 'video' : 'image'}_${Date.now()}${fallbackExt}`;
-        const safeMime = asset.mimeType || (isVid ? 'video/mp4' : 'image/jpeg');
-        formData.append('file', {
-          uri: asset.uri,
-          name: safeName,
-          type: safeMime,
+        const uploaded = await uploadMediaFile({
+          apiUrl,
+          authToken,
+          asset,
+          prefix: isVid ? 'story_video' : 'story_image',
+          forceVideo: isVid,
+          onProgress: (ratio) => setUploadProgress(Math.round(ratio * 100)),
         });
-        const res = await fetch(`${apiUrl}/api/media/upload`, {
-          method: 'POST',
-          headers: authToken ? { Authorization: `Bearer ${authToken}` } : undefined,
-          body: formData,
-        });
-        if (res.ok) {
-          const uploaded = await res.json();
-          setMediaUrl(uploaded.url);
-          setPreviewUri(asset.uri);
-          setMediaType(uploaded.media_type || (isVid ? 'video' : 'image'));
-          setUploading(false);
-          return;
-        }
-        const errData = await res.json().catch(() => null);
-        if (isVid) {
-          setUploading(false);
-          setMediaUrl('');
-          setError(errData?.detail || `Video upload failed (${res.status}).`);
-          return;
-        }
+        setMediaUrl(uploaded.url);
+        setPreviewUri(asset.uri);
+        setMediaType(uploaded.media_type || (isVid ? 'video' : 'image'));
+        setUploadProgress(100);
+        setUploading(false);
+        return;
       } catch (uploadErr) {
         if (isVid) {
           setUploading(false);
@@ -245,17 +234,12 @@ export function InstagramStoryCreator({
           setError(uploadErr?.message || 'Video upload failed. Check your connection.');
           return;
         }
+        setUploading(false);
+        const dataUrl = asset.base64
+          ? `data:${asset.mimeType || 'image/jpeg'};base64,${asset.base64}`
+          : asset.uri;
+        setMediaUrl(dataUrl);
       }
-      setUploading(false);
-      if (isVid) {
-        setMediaUrl('');
-        setError('Video upload requires backend connection.');
-        return;
-      }
-      const dataUrl = asset.base64
-        ? `data:${asset.mimeType || 'image/jpeg'};base64,${asset.base64}`
-        : asset.uri;
-      setMediaUrl(dataUrl);
     },
     [apiUrl, authToken, textPos]
   );
@@ -275,7 +259,6 @@ export function InstagramStoryCreator({
       const result = await ImagePicker.launchCameraAsync({
         mediaTypes: ['images', 'videos'],
         quality: 0.85,
-        base64: true,
       });
       if (result.canceled || !result.assets?.[0]) return;
       await uploadAsset(result.assets[0]);
@@ -337,15 +320,9 @@ export function InstagramStoryCreator({
   const handleOpenSystemGallery = useCallback(async () => {
     setError('');
     try {
-      const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
-      if (!perm.granted) {
-        setError('Gallery permission is required.');
-        return;
-      }
       const result = await ImagePicker.launchImageLibraryAsync({
         mediaTypes: ['images', 'videos'],
         quality: 0.85,
-        base64: true,
       });
       if (result.canceled || !result.assets?.[0]) return;
       await uploadAsset(result.assets[0]);
@@ -356,6 +333,8 @@ export function InstagramStoryCreator({
 
   const openTextStory = () => {
     setMode('STORY');
+    setLastAsset(null);
+    setError('');
     setMediaUrl('');
     setPreviewUri('');
     setMediaType('text');
@@ -382,10 +361,17 @@ export function InstagramStoryCreator({
     [handleOpenSystemGallery]
   );
 
+  const hasMedia = Boolean(previewUri || mediaUrl);
+  const isLocalMediaUrl =
+    String(mediaUrl).startsWith('file:') || String(mediaUrl).startsWith('content:');
   const canSubmit =
     mode === 'POST'
-      ? Boolean(mediaUrl) && !uploading && !submitting && !String(mediaUrl).startsWith('file:') && !String(mediaUrl).startsWith('content:')
-      : (Boolean(caption.trim()) || Boolean(mediaUrl)) && !uploading && !submitting;
+      ? Boolean(mediaUrl) && !uploading && !submitting && !isLocalMediaUrl
+      : (hasMedia
+          ? Boolean(mediaUrl) && !isLocalMediaUrl
+          : Boolean(caption.trim())) &&
+        !uploading &&
+        !submitting;
 
   const handlePublish = async () => {
     if (!canSubmit) return;
@@ -645,10 +631,10 @@ export function InstagramStoryCreator({
           <View
             style={[
               styles.editorCanvas,
-              { backgroundColor: mediaUrl ? '#000000' : bgColor },
+              { backgroundColor: hasMedia ? '#000000' : bgColor },
             ]}
           >
-            {mediaUrl ? (
+            {hasMedia ? (
               mediaType === 'video' ? (
                 <VideoMemePlayer
                   uri={previewUri || resolveMediaUrl(mediaUrl, apiUrl)}
@@ -761,7 +747,7 @@ export function InstagramStoryCreator({
             </View>
 
             {/* Draggable Text Overlay (only when Aa tapped OR text-only story) */}
-            {(!mediaUrl || showTextOverlay) && (
+            {(!hasMedia || showTextOverlay) && (
               <Animated.View
                 {...textPanResponder.panHandlers}
                 style={[
@@ -772,7 +758,7 @@ export function InstagramStoryCreator({
                 <TextInput
                   value={caption}
                   onChangeText={setCaption}
-                  placeholder={mediaUrl ? 'Type text...' : 'Start typing...'}
+                  placeholder={hasMedia ? 'Type text...' : 'Start typing...'}
                   placeholderTextColor={
                     TEXT_COLORS[textColorIdx] === '#000000'
                       ? 'rgba(0,0,0,0.45)'
@@ -784,7 +770,7 @@ export function InstagramStoryCreator({
                     styles.draggableInput,
                     {
                       color: TEXT_COLORS[textColorIdx],
-                      fontSize: mediaUrl
+                      fontSize: hasMedia
                         ? TEXT_SIZES[textSizeIdx]
                         : TEXT_SIZES[textSizeIdx] + 6,
                       textAlign: TEXT_ALIGNS[textAlignIdx],
@@ -828,7 +814,7 @@ export function InstagramStoryCreator({
             )}
 
             {/* Color Swatches (text-only stories) */}
-            {!mediaUrl && (
+            {!hasMedia && (
               <View style={styles.swatchBar}>
                 {STORY_SWATCHES.map((swatch) => (
                   <Pressable
@@ -849,7 +835,7 @@ export function InstagramStoryCreator({
             )}
 
             {/* Subtle Bottom-Left Caption Shortcut (matching Image 3) */}
-            {Boolean(mediaUrl) && !showTextOverlay && (
+            {hasMedia && !showTextOverlay && (
               <Pressable
                 onPress={() => setShowTextOverlay(true)}
                 style={styles.captionHintBtn}
@@ -864,7 +850,11 @@ export function InstagramStoryCreator({
               <View style={styles.errorToast}>
                 <ActivityIndicator size="small" color="#ffffff" />
                 <Text style={[styles.errorToastText, { marginLeft: 8 }]}>
-                  {mediaType === 'video' ? 'Uploading video...' : 'Uploading...'}
+                  {mediaType === 'video'
+                    ? uploadProgress > 0 && uploadProgress < 100
+                      ? `Uploading video... ${uploadProgress}%`
+                      : 'Uploading video...'
+                    : 'Uploading...'}
                 </Text>
               </View>
             )}
@@ -872,6 +862,22 @@ export function InstagramStoryCreator({
             {Boolean(error) && !uploading && (
               <View style={styles.errorToast}>
                 <Text style={styles.errorToastText}>{error}</Text>
+                {lastAsset && hasMedia && (
+                  <Pressable
+                    onPress={() => uploadAsset(lastAsset)}
+                    style={{
+                      marginLeft: 10,
+                      paddingHorizontal: 10,
+                      paddingVertical: 4,
+                      borderRadius: 999,
+                      backgroundColor: 'rgba(255,255,255,0.22)',
+                    }}
+                  >
+                    <Text style={[styles.errorToastText, { fontFamily: FONTS.bold }]}>
+                      Retry
+                    </Text>
+                  </Pressable>
+                )}
               </View>
             )}
           </View>

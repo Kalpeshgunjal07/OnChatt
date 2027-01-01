@@ -22,8 +22,9 @@ import { getModalTopInset } from '../utils/safeArea';
 import { VideoMemePlayer } from './VideoMemePlayer';
 import { CommentsSheet } from './CommentsSheet';
 import { ShareMemeSheet } from './ShareMemeSheet';
-import { getRelationshipMeta } from '../data/followUtils';
+import { getChatConnectionMeta, getRelationshipMeta } from '../data/followUtils';
 import { getLanguage, setLanguage } from '../i18n';
+import { uploadMediaFile } from '../api/mediaUpload';
 import { FONTS } from '../theme/fonts';
 import {
   DEFAULT_API_URL,
@@ -117,60 +118,28 @@ function EditProfileModalBody({
           }
         }
 
-        // Fallback: multipart FormData upload
-        const uriLower = String(asset.uri || '').toLowerCase().split('?')[0];
-        const guessedExt = uriLower.endsWith('.png')
-          ? 'png'
-          : uriLower.endsWith('.webp')
-            ? 'webp'
-            : uriLower.endsWith('.gif')
-              ? 'gif'
-              : 'jpg';
-        const uploadMime =
-          asset.mimeType && asset.mimeType.startsWith('image/')
-            ? asset.mimeType
-            : guessedExt === 'png'
-              ? 'image/png'
-              : guessedExt === 'webp'
-                ? 'image/webp'
-                : guessedExt === 'gif'
-                  ? 'image/gif'
-                  : 'image/jpeg';
-        const formData = new FormData();
-        formData.append('file', {
-          uri: asset.uri,
-          name: asset.fileName || `${target}.${guessedExt}`,
-          type: uploadMime,
+        // Fallback: native XHR multipart upload (Expo SDK 58 compatible)
+        const uploaded = await uploadMediaFile({
+          apiUrl,
+          authToken,
+          asset,
+          prefix: target,
+          forceVideo: false,
         });
-        const res = await fetch(`${apiUrl}/api/media/upload`, {
-          method: 'POST',
-          headers: authToken ? { Authorization: `Bearer ${authToken}` } : undefined,
-          body: formData,
-        });
-        if (res.ok) {
-          const uploaded = await res.json();
-          const resolved = resolveMediaUrl(uploaded.url, apiUrl);
-          if (target === 'banner') {
-            setBannerUrl(uploaded.url);
-            setBannerPreviewUri(resolved);
-          } else {
-            setAvatarUrl(uploaded.url);
-            setAvatarPreviewUri(resolved);
-          }
-          setUploadingTarget(null);
-          return;
+        const resolved = resolveMediaUrl(uploaded.url, apiUrl);
+        if (target === 'banner') {
+          setBannerUrl(uploaded.url);
+          setBannerPreviewUri(resolved);
+        } else {
+          setAvatarUrl(uploaded.url);
+          setAvatarPreviewUri(resolved);
         }
-        let serverMsg = '';
-        try {
-          const errBody = await res.json();
-          serverMsg = typeof errBody?.detail === 'string' ? errBody.detail : '';
-        } catch {
-          serverMsg = '';
-        }
+        setUploadingTarget(null);
+        return;
+      } catch (uploadErr) {
         if (!dataUri) {
-          setUploadError(serverMsg || `Upload failed (${res.status}).`);
+          setUploadError(uploadErr?.message || 'Upload failed.');
         }
-      } catch {
         // Fallback to dataUri below
       }
       setUploadingTarget(null);
@@ -1340,61 +1309,50 @@ export function SettingsModal({ visible, onClose, ...rest }) {
   );
 }
 
-function NewChatModalBody({ contacts, currentUserId = '', apiUrl = DEFAULT_API_URL, theme, onSelectContact, onRefreshContacts, onClose }) {
+function NewChatModalBody({
+  contacts,
+  followingIds,
+  followerIds,
+  currentUserId = '',
+  apiUrl = DEFAULT_API_URL,
+  theme,
+  onSelectContact,
+  onOpenSavedMessages,
+  onRefreshContacts,
+  onClose,
+}) {
   const [query, setQuery] = useState('');
-  const [remoteUsers, setRemoteUsers] = useState([]);
-  const [searching, setSearching] = useState(false);
   const swipeBack = useSwipeBack(onClose);
 
   useEffect(() => {
     onRefreshContacts?.();
   }, [onRefreshContacts]);
 
-  useEffect(() => {
-    let active = true;
-    const trimmed = query.trim();
-    const timer = setTimeout(() => {
-      setSearching(true);
-      fetch(`${apiUrl}/api/search?q=${encodeURIComponent(trimmed)}&tab=accounts&limit=50`)
-        .then((r) => (r.ok ? r.json() : null))
-        .then((data) => {
-          if (!active || !data || !Array.isArray(data.accounts)) return;
-          setRemoteUsers(data.accounts);
-        })
-        .catch(() => {})
-        .finally(() => {
-          if (active) setSearching(false);
-        });
-    }, 200);
-    return () => {
-      active = false;
-      clearTimeout(timer);
-    };
-  }, [apiUrl, query]);
-
   const normalized = query.trim().toLowerCase();
-  const mergedMap = new Map();
-  (contacts || []).forEach((c) => {
-    if (!c?.id || (currentUserId && c.id === currentUserId)) return;
-    mergedMap.set(c.id, c);
-  });
-  (remoteUsers || []).forEach((u) => {
-    if (!u?.id || (currentUserId && u.id === currentUserId)) return;
-    if (!mergedMap.has(u.id)) {
-      mergedMap.set(u.id, {
-        ...u,
-        status: u.status || 'Offline',
-        color: u.color || '#1D9BF0',
-        avatar: u.avatar || String(u.name || 'U').slice(0, 2).toUpperCase(),
-      });
-    }
-  });
-  const filtered = Array.from(mergedMap.values()).filter(
-    (c) =>
-      !normalized ||
-      String(c.name || '').toLowerCase().includes(normalized) ||
-      String(c.handle || '').toLowerCase().includes(normalized)
-  );
+  const showSavedRow =
+    Boolean(onOpenSavedMessages) &&
+    (!normalized ||
+      'saved messages'.includes(normalized) ||
+      'notes'.includes(normalized) ||
+      'me'.includes(normalized));
+
+  const connected = (contacts || [])
+    .map((c) => ({
+      person: c,
+      meta: getChatConnectionMeta(c, followingIds, followerIds, currentUserId),
+    }))
+    .filter(({ person, meta }) => {
+      if (!meta.isConnected) return false;
+      if (!normalized) return true;
+      return (
+        String(person.name || '').toLowerCase().includes(normalized) ||
+        String(person.handle || '').toLowerCase().includes(normalized)
+      );
+    })
+    .sort((a, b) => {
+      if (a.meta.isMutual !== b.meta.isMutual) return a.meta.isMutual ? -1 : 1;
+      return String(a.person.name || '').localeCompare(String(b.person.name || ''));
+    });
 
   return (
     <Animated.View
@@ -1423,7 +1381,7 @@ function NewChatModalBody({ contacts, currentUserId = '', apiUrl = DEFAULT_API_U
             theme={theme}
             accessibilityLabel="Close"
           />
-          <Text style={[styles.modalTitle, { color: theme.ink }]}>Start a chat</Text>
+          <Text style={[styles.modalTitle, { color: theme.ink }]}>New chat</Text>
           <View style={{ width: 40 }} />
         </View>
 
@@ -1432,7 +1390,7 @@ function NewChatModalBody({ contacts, currentUserId = '', apiUrl = DEFAULT_API_U
             value={query}
             onChangeText={setQuery}
             autoFocus
-            placeholder="Search friends by name or @handle..."
+            placeholder="Search followers & following..."
             placeholderTextColor={theme.muted}
             style={{
               height: 42,
@@ -1449,24 +1407,78 @@ function NewChatModalBody({ contacts, currentUserId = '', apiUrl = DEFAULT_API_U
         </View>
 
         <ScrollView style={{ flex: 1 }} contentContainerStyle={{ padding: 10, paddingBottom: 28 }}>
-          {filtered.length === 0 && (
-            <View style={{ paddingVertical: 32, alignItems: 'center', gap: 6 }}>
-              {searching ? (
-                <ActivityIndicator size="small" color={theme.accent} />
-              ) : (
-                <>
-                  <Ionicons name="people-outline" size={28} color={theme.muted} />
-                  <Text style={{ color: theme.muted, fontSize: 13.5, fontFamily: FONTS.medium }}>
-                    No users found yet
-                  </Text>
-                </>
-              )}
+          {showSavedRow && (
+            <Pressable
+              onPress={() => {
+                onClose();
+                onOpenSavedMessages?.();
+              }}
+              style={({ pressed }) => [
+                styles.newChatRow,
+                {
+                  borderRadius: 14,
+                  marginBottom: 8,
+                  backgroundColor: pressed ? theme.surface2 : 'transparent',
+                  borderWidth: 1,
+                  borderColor: theme.line,
+                },
+              ]}
+            >
+              <View
+                style={{
+                  width: 42,
+                  height: 42,
+                  borderRadius: 21,
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  backgroundColor: theme.accentSoft,
+                  borderWidth: 1,
+                  borderColor: theme.accentBorder,
+                }}
+              >
+                <Ionicons name="bookmark" size={18} color={theme.accentInk} />
+              </View>
+              <View style={{ flex: 1 }}>
+                <Text style={[styles.settingTitle, { color: theme.ink }]}>
+                  Saved Messages
+                </Text>
+                <Text style={[styles.settingSub, { color: theme.muted }]}>
+                  Save notes & chats · Only you can see this
+                </Text>
+              </View>
+              <Ionicons name="chevron-forward" size={16} color={theme.muted} />
+            </Pressable>
+          )}
+
+          <Text
+            style={{
+              fontSize: 11,
+              fontFamily: FONTS.bold,
+              letterSpacing: 0.6,
+              color: theme.muted,
+              paddingHorizontal: 8,
+              paddingTop: showSavedRow ? 6 : 2,
+              paddingBottom: 6,
+            }}
+          >
+            FOLLOWERS & FOLLOWING
+          </Text>
+
+          {connected.length === 0 && (
+            <View style={{ paddingVertical: 32, paddingHorizontal: 20, alignItems: 'center', gap: 6 }}>
+              <Ionicons name="people-outline" size={28} color={theme.muted} />
+              <Text style={{ color: theme.ink, fontSize: 14, fontFamily: FONTS.semibold, textAlign: 'center' }}>
+                {normalized ? 'No matching connections' : 'No followers or following yet'}
+              </Text>
+              <Text style={{ color: theme.muted, fontSize: 12.5, fontFamily: FONTS.regular, textAlign: 'center' }}>
+                {normalized
+                  ? 'You can only start chats with your followers or people you follow.'
+                  : 'Follow someone or wait for a follower to start a private chat.'}
+              </Text>
             </View>
           )}
-          {filtered.map((person) => {
+          {connected.map(({ person, meta }) => {
             const online = person.status === 'Online' || person.status === 'Typing...';
-            const statusText =
-              person.status && person.status.toLowerCase() !== 'offline' ? person.status : '';
             return (
               <Pressable
                 key={person.id}
@@ -1474,21 +1486,41 @@ function NewChatModalBody({ contacts, currentUserId = '', apiUrl = DEFAULT_API_U
                   onSelectContact(person);
                   onClose();
                 }}
-                style={styles.newChatRow}
+                style={({ pressed }) => [
+                  styles.newChatRow,
+                  pressed && { backgroundColor: theme.surface2, borderRadius: 12 },
+                ]}
               >
                 <Avatar person={person} size={42} online={online} theme={theme} apiUrl={apiUrl} />
                 <View style={{ flex: 1 }}>
-                  <Text style={[styles.settingTitle, { color: theme.ink }]}>
+                  <Text style={[styles.settingTitle, { color: theme.ink }]} numberOfLines={1}>
                     {person.name}
                   </Text>
-                  <Text style={[styles.settingSub, { color: theme.muted }]}>
+                  <Text style={[styles.settingSub, { color: theme.muted }]} numberOfLines={1}>
                     {person.handle}
                   </Text>
                 </View>
-                {Boolean(statusText) && (
-                  <Text style={[styles.settingSub, { color: online ? theme.green : theme.muted }]}>
-                    {statusText}
-                  </Text>
+                {Boolean(meta.relationLabel) && (
+                  <View
+                    style={{
+                      paddingHorizontal: 9,
+                      paddingVertical: 4,
+                      borderRadius: 999,
+                      borderWidth: 1,
+                      backgroundColor: 'transparent',
+                      borderColor: meta.isMutual ? theme.accentBorder : theme.lineStrong,
+                    }}
+                  >
+                    <Text
+                      style={{
+                        fontSize: 11,
+                        fontFamily: FONTS.semibold,
+                        color: meta.isMutual ? theme.accentInk : theme.inkSecondary,
+                      }}
+                    >
+                      {meta.relationLabel}
+                    </Text>
+                  </View>
                 )}
               </Pressable>
             );
@@ -1500,16 +1532,31 @@ function NewChatModalBody({ contacts, currentUserId = '', apiUrl = DEFAULT_API_U
   );
 }
 
-export function NewChatModal({ visible, contacts, currentUserId = '', apiUrl = DEFAULT_API_URL, theme, onSelectContact, onRefreshContacts, onClose }) {
+export function NewChatModal({
+  visible,
+  contacts,
+  followingIds,
+  followerIds,
+  currentUserId = '',
+  apiUrl = DEFAULT_API_URL,
+  theme,
+  onSelectContact,
+  onOpenSavedMessages,
+  onRefreshContacts,
+  onClose,
+}) {
   return (
     <Modal visible={visible} transparent animationType="slide" onRequestClose={onClose}>
       {visible && (
         <NewChatModalBody
           contacts={contacts}
+          followingIds={followingIds}
+          followerIds={followerIds}
           currentUserId={currentUserId}
           apiUrl={apiUrl}
           theme={theme}
           onSelectContact={onSelectContact}
+          onOpenSavedMessages={onOpenSavedMessages}
           onRefreshContacts={onRefreshContacts}
           onClose={onClose}
         />

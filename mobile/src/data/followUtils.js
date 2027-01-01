@@ -41,7 +41,11 @@ export function getRelationshipMeta(
   followerIds,
   viewerId = CURRENT_USER_ID
 ) {
-  if (!person || !person.id || person.id === viewerId) {
+  if (
+    !person ||
+    !person.id ||
+    (viewerId && String(person.id).trim().toLowerCase() === String(viewerId).trim().toLowerCase())
+  ) {
     return {
       canFollow: false,
       isFollowing: false,
@@ -72,6 +76,58 @@ export function getRelationshipMeta(
     isMutual,
     followersCount: Number(person.followers_count || 0),
     label,
+  };
+}
+
+export function getChatConnectionMeta(
+  person,
+  followingIds,
+  followerIds,
+  viewerId = CURRENT_USER_ID
+) {
+  if (!person || !person.id) {
+    return {
+      isSelf: false,
+      isConnected: false,
+      isFollowing: false,
+      followsViewer: false,
+      isMutual: false,
+      isBlocked: false,
+      relationLabel: '',
+    };
+  }
+  const pidLow = String(person.id).trim().toLowerCase();
+  const vidLow = viewerId ? String(viewerId).trim().toLowerCase() : '';
+  const isSelf = Boolean(vidLow && pidLow === vidLow);
+  const isBlocked = Boolean(person.is_blocked);
+  const hasInSet = (setObj) => {
+    if (!setObj) return false;
+    if (setObj.has(person.id)) return true;
+    for (const val of setObj) {
+      if (String(val).trim().toLowerCase() === pidLow) return true;
+    }
+    return false;
+  };
+  const isFollowing = followingIds ? hasInSet(followingIds) : Boolean(person.is_following);
+  const followsViewer = followerIds ? hasInSet(followerIds) : Boolean(person.follows_viewer);
+  const isMutual = isFollowing && followsViewer;
+  const isConnected = !isSelf && !isBlocked && (isFollowing || followsViewer);
+  const relationLabel = isMutual
+    ? 'Mutual'
+    : followsViewer
+      ? 'Follows you'
+      : isFollowing
+        ? 'Following'
+        : '';
+
+  return {
+    isSelf,
+    isConnected,
+    isFollowing,
+    followsViewer,
+    isMutual,
+    isBlocked,
+    relationLabel,
   };
 }
 

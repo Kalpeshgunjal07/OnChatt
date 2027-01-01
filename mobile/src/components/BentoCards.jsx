@@ -105,19 +105,28 @@ export function HeroBentoCard({
   const pct = hasProgress ? Math.min(1, Math.max(0, progressCurrent / progressTotal)) : 0;
 
   return (
-    <View style={[styles.heroCard, { backgroundColor: theme.heroBg || '#141517' }]}>
+    <View
+      style={[
+        styles.heroCard,
+        {
+          backgroundColor: theme.heroBg || theme.surface,
+          borderWidth: 1,
+          borderColor: theme.line,
+        },
+      ]}
+    >
       <View style={styles.heroTopRow}>
         <View style={{ flex: 1 }}>
           {Boolean(eyebrow) && (
-            <Text style={[styles.heroEyebrow, { color: theme.heroMuted || '#9CA3AF' }]}>
+            <Text style={[styles.heroEyebrow, { color: theme.heroMuted || theme.muted }]}>
               {eyebrow}
             </Text>
           )}
-          <Text style={[styles.heroTitle, { color: theme.heroInk || '#FFFFFF' }]}>
+          <Text style={[styles.heroTitle, { color: theme.heroInk || theme.ink }]}>
             {title}
           </Text>
           {Boolean(subtitle) && (
-            <Text style={[styles.heroSub, { color: theme.heroMuted || '#9CA3AF' }]}>
+            <Text style={[styles.heroSub, { color: theme.heroMuted || theme.muted }]}>
               {subtitle}
             </Text>
           )}
@@ -128,12 +137,12 @@ export function HeroBentoCard({
             style={[
               styles.progressBadge,
               {
-                borderColor: pct >= 0.5 ? theme.heroAccent || '#22C55E' : theme.heroSurface || '#222428',
-                backgroundColor: theme.heroSurface || '#222428',
+                borderColor: pct >= 0.5 ? theme.heroAccent || theme.accent : theme.line,
+                backgroundColor: theme.heroSurface || theme.surface2,
               },
             ]}
           >
-            <Text style={[styles.progressText, { color: theme.heroInk || '#FFFFFF' }]}>
+            <Text style={[styles.progressText, { color: theme.heroInk || theme.ink }]}>
               {progressCurrent}/{progressTotal}
             </Text>
           </View>
@@ -142,11 +151,16 @@ export function HeroBentoCard({
             onPress={onPressCta}
             style={({ pressed }) => [
               styles.heroCtaBtn,
-              { backgroundColor: theme.navActivePill || '#FFFFFF', opacity: pressed ? 0.85 : 1 },
+              {
+                backgroundColor: 'transparent',
+                borderWidth: 1,
+                borderColor: theme.lineStrong || theme.line,
+                opacity: pressed ? 0.72 : 1,
+              },
             ]}
           >
-            <Ionicons name="checkmark" size={14} color={theme.navActiveInk || '#141517'} />
-            <Text style={[styles.heroCtaText, { color: theme.navActiveInk || '#141517' }]}>
+            <Ionicons name="checkmark" size={14} color={theme.ink} />
+            <Text style={[styles.heroCtaText, { color: theme.ink }]}>
               {ctaLabel}
             </Text>
           </Pressable>
@@ -165,15 +179,17 @@ export function HeroBentoCard({
                   styles.heroTile,
                   {
                     backgroundColor: active
-                      ? theme.navActivePill || '#FFFFFF'
-                      : theme.heroSurface || '#222428',
+                      ? theme.accentSoft
+                      : theme.heroSurface || theme.surface2,
+                    borderWidth: 1,
+                    borderColor: active ? theme.accentBorder : 'transparent',
                   },
                 ]}
               >
                 <Text
                   style={[
                     styles.heroTileValue,
-                    { color: active ? theme.navActiveInk || '#141517' : theme.heroInk || '#FFFFFF' },
+                    { color: active ? theme.accentInk : theme.heroInk || theme.ink },
                   ]}
                   numberOfLines={1}
                 >
@@ -182,7 +198,7 @@ export function HeroBentoCard({
                 <Text
                   style={[
                     styles.heroTileLabel,
-                    { color: active ? theme.muted : theme.heroMuted || '#9CA3AF' },
+                    { color: active ? theme.accentInk : theme.heroMuted || theme.muted },
                   ]}
                   numberOfLines={1}
                 >

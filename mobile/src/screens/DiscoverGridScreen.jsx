@@ -34,7 +34,9 @@ function formatCompactCount(val) {
 export function DiscoverGridScreen({
   feed = [],
   contacts = [],
+  currentUserId = '',
   apiUrl,
+  authToken = '',
   theme,
   refreshing = false,
   onRefresh,
@@ -504,7 +506,11 @@ export function DiscoverGridScreen({
                       commentsCount={commentsCount}
                       isSaved={isSaved}
                       isFollowing={isFollowing}
-                      showFollow={Boolean(item.author_id)}
+                      showFollow={
+                        Boolean(item.author_id) &&
+                        String(item.author_id).toLowerCase() !==
+                          String(currentUserId || '').toLowerCase()
+                      }
                       onPressAuthor={() => {
                         setDoomState(null);
                         onOpenUserProfile?.({
@@ -571,6 +577,40 @@ export function DiscoverGridScreen({
         post={menuPost}
         theme={theme}
         apiUrl={apiUrl}
+        authToken={authToken}
+        entityType="post"
+        isOwner={Boolean(
+          menuPost &&
+            String(menuPost.author_id || '').toLowerCase() ===
+              String(currentUserId || '').toLowerCase()
+        )}
+        extraOwnerActions={
+          menuPost &&
+          String(menuPost.author_id || '').toLowerCase() ===
+            String(currentUserId || '').toLowerCase() &&
+          onOpenPost ? (
+            <Pressable
+              onPress={() => {
+                const target = menuPost;
+                setMenuPost(null);
+                setDoomState(null);
+                onOpenPost(target);
+              }}
+              style={{
+                flexDirection: 'row',
+                alignItems: 'center',
+                gap: 14,
+                paddingVertical: 14,
+                paddingHorizontal: 4,
+              }}
+            >
+              <Ionicons name="create-outline" size={21} color={theme.ink} />
+              <Text style={{ fontSize: 15, fontFamily: FONTS.semibold, color: theme.ink }}>
+                Manage post (Edit / Pin / Archive)
+              </Text>
+            </Pressable>
+          ) : null
+        }
         onReported={(pid) => {
           setDoomState(null);
           onReportPost?.(pid);

@@ -20,12 +20,14 @@ import { Avatar } from '../components/Avatar';
 import { CircleOutlineButton } from '../components/BentoCards';
 import { HeartBurstOverlay } from '../components/HeartBurstOverlay';
 import { PostCard } from '../components/PostCard';
+import { PostOptionsSheet } from '../components/PostOptionsSheet';
 import { PostDetailModal } from '../components/PostDetailModal';
 import { CommentsSheet } from '../components/CommentsSheet';
 import { HashtagScreen } from '../components/HashtagScreen';
 import { SearchScreen } from '../components/SearchScreen';
 import { VideoMemePlayer } from '../components/VideoMemePlayer';
 import { getRelationshipMeta, resolveCreatorUser } from '../data/followUtils';
+import { uploadMediaFile } from '../api/mediaUpload';
 import { FONTS } from '../theme/fonts';
 import {
   CURRENT_USER_ID,
@@ -50,6 +52,7 @@ export function ExploreScreen({
   memes = [],
   profileName = 'You',
   profileAvatarUrl = '',
+  currentUserId = CURRENT_USER_ID,
   theme,
   apiUrl = DEFAULT_API_URL,
   authToken = '',
@@ -232,7 +235,10 @@ export function ExploreScreen({
       if (category === 'Liked' && !likedFilterIds?.has(item.id)) return false;
       if (category === 'Following') {
         const creator = resolveCreatorUser(item, contacts);
-        if (!creator || !getRelationshipMeta(creator, followingIds, followerIds).isFollowing) {
+        if (
+          !creator ||
+          !getRelationshipMeta(creator, followingIds, followerIds, currentUserId).isFollowing
+        ) {
           return false;
         }
       }
@@ -264,7 +270,7 @@ export function ExploreScreen({
       arr[j] = tmp;
     }
     return arr;
-  }, [feed, followingServerFeed, likedFilterIds, category, normalizedQuery, shuffleSeed, contacts, followingIds, followerIds]);
+  }, [feed, followingServerFeed, likedFilterIds, category, normalizedQuery, shuffleSeed, contacts, followingIds, followerIds, currentUserId]);
 
   const openPostDetail = (postId) => {
     clearPendingMediaTap();
@@ -329,66 +335,49 @@ export function ExploreScreen({
   const handlePickComposeMedia = async () => {
     setComposeError('');
     try {
-      const result = await ImagePicker.launchImageLibraryAsync({
-        mediaTypes: ['images', 'videos'],
-        quality: 0.8,
-        base64: true,
-        multiple: true,
-      });
-      if (result.canceled || !result.assets?.length) return;
-      const assets = result.assets.slice(0, 10 - composeMediaItems.length);
-      if (!assets.length) {
+      const remaining = Math.max(0, 10 - composeMediaItems.length);
+      if (remaining === 0) {
         setComposeError('You can add up to 10 photos or videos.');
         return;
       }
+      const result = await ImagePicker.launchImageLibraryAsync({
+        mediaTypes: ['images', 'videos'],
+        quality: 0.8,
+        allowsMultipleSelection: true,
+        selectionLimit: remaining,
+      });
+      if (result.canceled || !result.assets?.length) return;
+      const assets = result.assets.slice(0, remaining);
 
       const added = [];
+      let lastError = '';
       setComposeUploading(true);
-      setComposeUploadText(`Uploading 0/${assets.length}`);
+      setComposeUploadText(`Uploading 1/${assets.length}...`);
       for (let index = 0; index < assets.length; index += 1) {
         const asset = assets[index];
-        const isVid = asset.type === 'video' || isVideoMedia(asset.uri);
+        const isVid =
+          asset.type === 'video' ||
+          String(asset.mimeType || '').toLowerCase().startsWith('video/') ||
+          isVideoMedia(asset.uri) ||
+          isVideoMedia(asset.fileName || '');
         let uploaded = null;
-        let uploadErrorDetail = '';
         try {
-          const formData = new FormData();
-          const rawName = asset.fileName || '';
-          const safeName =
-            rawName && /\.[a-z0-9]+$/i.test(rawName)
-              ? rawName
-              : `${isVid ? 'video' : 'meme'}_${Date.now()}${isVid ? '.mp4' : '.jpg'}`;
-          formData.append('file', {
-            uri: asset.uri,
-            name: safeName,
-            type: asset.mimeType || (isVid ? 'video/mp4' : 'image/jpeg'),
+          uploaded = await uploadMediaFile({
+            apiUrl,
+            authToken,
+            asset,
+            prefix: isVid ? 'drop_video' : 'drop_image',
+            forceVideo: isVid,
+            onProgress: (ratio) => {
+              const pct = Math.round(ratio * 100);
+              setComposeUploadText(
+                `Uploading ${index + 1}/${assets.length}${pct > 0 && pct < 100 ? ` (${pct}%)` : '...'}`
+              );
+            },
           });
-          const res = await fetch(`${apiUrl}/api/media/upload`, {
-            method: 'POST',
-            headers: authToken ? { Authorization: `Bearer ${authToken}` } : undefined,
-            body: formData,
-          });
-          if (res.ok) {
-            uploaded = await res.json();
-          } else {
-            const errJson = await res.json().catch(() => null);
-            uploadErrorDetail = errJson?.detail || `Upload failed (${res.status}).`;
-          }
         } catch (err) {
-          uploadErrorDetail = err?.message || 'Could not reach server.';
-        }
-
-        if (!uploaded) {
-          if (isVid) {
-            setComposeError(uploadErrorDetail || 'Video upload failed. Check server connection.');
-            continue;
-          }
-          uploaded = {
-            url: asset.base64
-              ? `data:${asset.mimeType || 'image/jpeg'};base64,${asset.base64}`
-              : asset.uri,
-            media_type: 'image',
-            thumb_url: null,
-          };
+          lastError = err?.message || 'Upload failed. Check your connection.';
+          continue;
         }
 
         added.push({
@@ -400,15 +389,21 @@ export function ExploreScreen({
           height: asset.height,
           duration: asset.duration,
         });
-        setComposeUploadText(`Uploading ${index + 1}/${assets.length}`);
+        setComposeUploadText(`Uploaded ${index + 1}/${assets.length}`);
       }
       setComposeUploading(false);
+      setComposeUploadText('');
       if (added.length) {
         appendComposeItems(added);
+      }
+      if (lastError) {
+        setComposeError(lastError);
+      } else if (added.length) {
         setComposeError('');
       }
     } catch {
       setComposeUploading(false);
+      setComposeUploadText('');
       setComposeError('Could not open gallery.');
     }
   };
@@ -610,8 +605,8 @@ export function ExploreScreen({
                 style={[
                   styles.catChip,
                   {
-                    backgroundColor: active ? theme.heroBg || '#141517' : theme.surface,
-                    borderColor: active ? theme.heroBg || '#141517' : theme.line,
+                    backgroundColor: 'transparent',
+                    borderColor: active ? theme.ink : theme.line,
                   },
                 ]}
               >
@@ -619,7 +614,7 @@ export function ExploreScreen({
                   style={{
                     fontSize: 12.5,
                     fontFamily: FONTS.bold,
-                    color: active ? theme.heroInk || '#FFFFFF' : theme.muted,
+                    color: active ? theme.ink : theme.muted,
                   }}
                 >
                   {cat}
@@ -706,7 +701,12 @@ export function ExploreScreen({
           const isPaused = pausedVideos.has(item.id);
           const mediaUrl = resolveMediaUrl(item.meme, apiUrl);
           const creator = resolveCreatorUser(item, contacts);
-          const creatorMeta = getRelationshipMeta(creator, followingIds, followerIds);
+          const creatorMeta = getRelationshipMeta(
+            creator,
+            followingIds,
+            followerIds,
+            currentUserId
+          );
 
           if (isVideoFeedMode) {
             const isReelPlaying =
@@ -930,9 +930,9 @@ export function ExploreScreen({
                         {item.name}
                       </Text>
                     </Pressable>
-                    {Boolean(creator?.id) && (
+                    {Boolean(creator?.id && creatorMeta.canFollow && onToggleFollow) && (
                       <Pressable
-                        onPress={() => onToggleFollow?.(creator.id)}
+                        onPress={() => onToggleFollow(creator.id)}
                         style={{
                           paddingVertical: 4,
                           paddingHorizontal: 12,
@@ -1098,6 +1098,7 @@ export function ExploreScreen({
           followingIds={followingIds}
           followerIds={followerIds}
           profileName={profileName}
+          currentUserId={currentUserId}
           theme={theme}
           apiUrl={apiUrl}
           onClose={closePostDetail}
@@ -1441,102 +1442,89 @@ export function ExploreScreen({
           </View>
         </KeyboardAvoidingView>
       </Modal>
-<Modal
-        visible={postMenuId !== null}
-        transparent
-        animationType="fade"
-        onRequestClose={() => setPostMenuId(null)}
-      >
-        <Pressable
-          style={{ flex: 1, backgroundColor: 'rgba(0,0,0,0.4)' }}
-          onPress={() => setPostMenuId(null)}
-        >
-          <View
-            style={{
-              position: 'absolute',
-              bottom: 0,
-              left: 0,
-              right: 0,
-              backgroundColor: theme.surface,
-              borderTopLeftRadius: 20,
-              borderTopRightRadius: 20,
-              padding: 16,
-              gap: 4,
-              paddingBottom: Platform.OS === 'ios' ? 34 : 20,
+      {(() => {
+        const menuPost = feed.find((p) => p.id === postMenuId) || null;
+        const isOwner = Boolean(
+          menuPost &&
+            String(menuPost.author_id || '').toLowerCase() ===
+              String(currentUserId || '').toLowerCase()
+        );
+        return (
+          <PostOptionsSheet
+            visible={Boolean(menuPost)}
+            post={menuPost}
+            theme={theme}
+            apiUrl={apiUrl}
+            authToken={authToken}
+            entityType="post"
+            isOwner={isOwner}
+            onClose={() => setPostMenuId(null)}
+            onViewProfile={() => {
+              const target = menuPost;
+              setPostMenuId(null);
+              if (target && !isOwner) {
+                onOpenUserProfile?.(target);
+              }
             }}
-          >
-            <View
-              style={{
-                width: 40,
-                height: 4,
-                borderRadius: 2,
-                backgroundColor: theme.lineStrong,
-                alignSelf: 'center',
-                marginBottom: 8,
-              }}
-            />
-            {(() => {
-              const menuPost = feed.find((p) => p.id === postMenuId);
-              if (!menuPost) return null;
-              const isOwner = menuPost.author_id === CURRENT_USER_ID;
-              return (
+            onReported={(pid) => {
+              setPostMenuId(null);
+              if (onReportPost) {
+                onReportPost(pid);
+              }
+            }}
+            extraOwnerActions={
+              isOwner && menuPost ? (
                 <>
                   <Pressable
                     onPress={() => {
+                      const target = menuPost;
                       setPostMenuId(null);
-                      onOpenUserProfile?.(menuPost);
+                      if (onOpenPost) {
+                        onOpenPost(target);
+                      } else {
+                        openPostDetail(target.id);
+                      }
                     }}
-                    style={{ flexDirection: 'row', alignItems: 'center', gap: 14, paddingVertical: 14, paddingHorizontal: 4 }}
+                    style={{
+                      flexDirection: 'row',
+                      alignItems: 'center',
+                      gap: 14,
+                      paddingVertical: 14,
+                      paddingHorizontal: 4,
+                    }}
                   >
-                    <Ionicons name="person-circle-outline" size={22} color={theme.ink} />
-                    <Text style={{ color: theme.ink, fontSize: 15, fontFamily: FONTS.semibold }}>View Profile</Text>
+                    <Ionicons name="create-outline" size={21} color={theme.ink} />
+                    <Text style={{ fontSize: 15, fontFamily: FONTS.semibold, color: theme.ink }}>
+                      Manage post (Edit / Pin / Archive)
+                    </Text>
                   </Pressable>
-                  {!isOwner && (
+                  {onDeletePost && (
                     <Pressable
                       onPress={() => {
+                        const pid = menuPost.id;
                         setPostMenuId(null);
-                        if (onReportPost) {
-                          onReportPost(menuPost.id);
-                        } else {
-                          Alert.alert('Post reported', 'This post has been hidden from your feed.');
-                        }
+                        onDeletePost(pid);
                       }}
-                      style={{ flexDirection: 'row', alignItems: 'center', gap: 14, paddingVertical: 14, paddingHorizontal: 4 }}
-                    >
-                      <Ionicons name="flag-outline" size={21} color="#EF4444" />
-                      <Text style={{ color: '#EF4444', fontSize: 15, fontFamily: FONTS.semibold }}>Report this post</Text>
-                    </Pressable>
-                  )}
-                  {isOwner && onUpdatePost && (
-                    <Pressable
-                      onPress={() => {
-                        setPostMenuId(null);
-                        openPostDetail(menuPost.id);
+                      style={{
+                        flexDirection: 'row',
+                        alignItems: 'center',
+                        gap: 14,
+                        paddingVertical: 14,
+                        paddingHorizontal: 4,
                       }}
-                      style={{ flexDirection: 'row', alignItems: 'center', gap: 14, paddingVertical: 14, paddingHorizontal: 4 }}
                     >
-                      <Ionicons name="create-outline" size={21} color={theme.ink} />
-                      <Text style={{ color: theme.ink, fontSize: 15, fontFamily: FONTS.medium }}>Edit post</Text>
-                    </Pressable>
-                  )}
-                  {isOwner && onDeletePost && (
-                    <Pressable
-                      onPress={() => {
-                        setPostMenuId(null);
-                        onDeletePost(menuPost.id);
-                      }}
-                      style={{ flexDirection: 'row', alignItems: 'center', gap: 14, paddingVertical: 14, paddingHorizontal: 4 }}
-                    >
-                      <Ionicons name="trash-outline" size={21} color="#ef4444" />
-                      <Text style={{ color: '#ef4444', fontSize: 15, fontFamily: FONTS.semibold }}>Delete post</Text>
+                      <Ionicons name="trash-outline" size={21} color="#EF4444" />
+                      <Text style={{ fontSize: 15, fontFamily: FONTS.semibold, color: '#EF4444' }}>
+                        Delete post
+                      </Text>
                     </Pressable>
                   )}
                 </>
-              );
-            })()}
-          </View>
-        </Pressable>
-      </Modal>
+              ) : null
+            }
+          />
+        );
+      })()}
 
     </View>
   );

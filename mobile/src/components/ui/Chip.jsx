@@ -8,11 +8,9 @@ export function Chip({ label, active = false, onPress, theme, style }) {
       style={({ pressed }) => [
         styles.chip,
         {
-          backgroundColor: active
-            ? theme?.ink || '#F6F7F6'
-            : theme?.surface2 || '#1E2024',
+          backgroundColor: 'transparent',
           borderColor: active ? theme?.ink || '#F6F7F6' : theme?.line || '#26292E',
-          opacity: pressed ? 0.8 : 1,
+          opacity: pressed ? 0.72 : 1,
         },
         style,
       ]}
@@ -20,7 +18,7 @@ export function Chip({ label, active = false, onPress, theme, style }) {
       <Text
         style={[
           styles.text,
-          { color: active ? theme?.canvas || '#0B0C0E' : theme?.muted || '#90959E' },
+          { color: active ? theme?.ink || '#F6F7F6' : theme?.muted || '#90959E' },
         ]}
       >
         {label}

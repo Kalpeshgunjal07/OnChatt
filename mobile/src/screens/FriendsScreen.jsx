@@ -27,6 +27,7 @@ import { getModalTopInset } from '../utils/safeArea';
 import { CommentsSheet } from '../components/CommentsSheet';
 import { VideoMemePlayer } from '../components/VideoMemePlayer';
 import { getRelationshipMeta, resolveCreatorUser } from '../data/followUtils';
+import { uploadMediaFile } from '../api/mediaUpload';
 import {
   COMMUNITY_CATEGORIES,
   COMMUNITY_POST_KINDS,
@@ -108,31 +109,20 @@ export function CreateCommunityModal({
             return;
           }
         }
-        const formData = new FormData();
-        formData.append('file', {
-          uri: asset.uri,
-          name: asset.fileName || 'community_banner.jpg',
-          type: localMime,
+        const uploaded = await uploadMediaFile({
+          apiUrl,
+          authToken,
+          asset,
+          prefix: 'community_banner',
+          forceVideo: false,
         });
-        const res = await fetch(`${apiUrl}/api/media/upload`, {
-          method: 'POST',
-          headers: authToken ? { Authorization: `Bearer ${authToken}` } : undefined,
-          body: formData,
-        });
-        if (res.ok) {
-          const uploaded = await res.json();
-          setBannerUrl(uploaded.url);
-          setBannerPreview(resolveMediaUrl(uploaded.url, apiUrl));
-        } else if (dataUri) {
-          setBannerUrl(dataUri);
-        } else {
-          setBannerError('Could not upload banner.');
-        }
-      } catch {
+        setBannerUrl(uploaded.url);
+        setBannerPreview(resolveMediaUrl(uploaded.url, apiUrl));
+      } catch (err) {
         if (dataUri) {
           setBannerUrl(dataUri);
         } else {
-          setBannerError('Could not upload banner.');
+          setBannerError(err?.message || 'Could not upload banner.');
         }
       } finally {
         setUploadingBanner(false);
@@ -576,39 +566,34 @@ function CommunityHubRoom({
       const result = await ImagePicker.launchImageLibraryAsync({
         mediaTypes: ['images', 'videos'],
         quality: 0.8,
-        base64: true,
       });
       if (result.canceled || !result.assets?.[0]) return;
       const asset = result.assets[0];
-      const isVid = asset.type === 'video' || isVideoMedia(asset.uri || asset.fileName || '');
+      const isVid =
+        asset.type === 'video' ||
+        String(asset.mimeType || '').toLowerCase().startsWith('video/') ||
+        isVideoMedia(asset.uri || asset.fileName || '');
       setUploadingMedia(true);
 
       try {
-        const formData = new FormData();
-        const filename = asset.fileName || (isVid ? 'club_video.mp4' : 'club_photo.jpg');
-        const mimeType = asset.mimeType || (isVid ? 'video/mp4' : 'image/jpeg');
-        formData.append('file', { uri: asset.uri, name: filename, type: mimeType });
-        const res = await fetch(`${apiUrl}/api/media/upload`, {
-          method: 'POST',
-          headers: authToken ? { Authorization: `Bearer ${authToken}` } : undefined,
-          body: formData,
+        const uploaded = await uploadMediaFile({
+          apiUrl,
+          authToken,
+          asset,
+          prefix: isVid ? 'club_video' : 'club_photo',
+          forceVideo: isVid,
         });
-        if (res.ok) {
-          const uploaded = await res.json();
-          setPostMediaUrl(uploaded.url);
-          setPostPreviewUri(asset.uri);
-          setPostMediaType(uploaded.media_type);
-          setUploadingMedia(false);
+        setPostMediaUrl(uploaded.url);
+        setPostPreviewUri(asset.uri);
+        setPostMediaType(uploaded.media_type);
+        setUploadingMedia(false);
+        return;
+      } catch (uploadErr) {
+        setUploadingMedia(false);
+        if (isVid) {
+          setUploadError(uploadErr?.message || 'Video upload failed. Check your connection.');
           return;
         }
-      } catch {
-        // Fallback below
-      }
-      setUploadingMedia(false);
-
-      if (isVid) {
-        setUploadError('Start the backend server on port 8000 to upload videos.');
-        return;
       }
       if (asset.base64) {
         const mime = asset.mimeType || 'image/jpeg';
@@ -647,22 +632,17 @@ function CommunityHubRoom({
       setUploadingMedia(true);
 
       try {
-        const formData = new FormData();
-        const filename = asset.fileName || 'club_photo.jpg';
-        const mimeType = asset.mimeType || 'image/jpeg';
-        formData.append('file', { uri: asset.uri, name: filename, type: mimeType });
-        const res = await fetch(`${apiUrl}/api/media/upload`, {
-          method: 'POST',
-          headers: authToken ? { Authorization: `Bearer ${authToken}` } : undefined,
-          body: formData,
+        const uploaded = await uploadMediaFile({
+          apiUrl,
+          authToken,
+          asset,
+          prefix: 'club_photo',
+          forceVideo: false,
         });
-        if (res.ok) {
-          const uploaded = await res.json();
-          setPostMediaUrl(uploaded.url);
-          setPostMediaType(uploaded.media_type || 'image');
-          setUploadingMedia(false);
-          return;
-        }
+        setPostMediaUrl(uploaded.url);
+        setPostMediaType(uploaded.media_type || 'image');
+        setUploadingMedia(false);
+        return;
       } catch {
         // Fallback below
       }
@@ -1373,8 +1353,8 @@ function CommunityDirectory({
                   style={[
                     styles.filterChip,
                     {
-                      backgroundColor: active ? theme.heroBg || '#141517' : theme.surface,
-                      borderColor: active ? theme.heroBg || '#141517' : theme.line,
+                      backgroundColor: 'transparent',
+                      borderColor: active ? theme.ink : theme.line,
                     },
                   ]}
                 >
@@ -1382,7 +1362,7 @@ function CommunityDirectory({
                     style={{
                       fontSize: 12,
                       fontFamily: FONTS.bold,
-                      color: active ? theme.heroInk || '#FFFFFF' : theme.inkSecondary,
+                      color: active ? theme.ink : theme.inkSecondary,
                     }}
                   >
                   {cat}
@@ -2002,6 +1982,11 @@ function CommunityFeedView({
         apiUrl={apiUrl}
         authToken={authToken}
         entityType="community_post"
+        isOwner={Boolean(
+          menuPost &&
+            String(menuPost.author_id || '').toLowerCase() ===
+              String(currentUserId || '').toLowerCase()
+        )}
         onReported={(pid) => {
           if (pid == null) return;
           setItems((prev) => prev.filter((p) => String(p.id) !== String(pid)));

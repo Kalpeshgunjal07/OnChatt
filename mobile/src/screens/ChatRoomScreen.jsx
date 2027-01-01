@@ -3,6 +3,7 @@ import {
   ActivityIndicator,
   Animated,
   BackHandler,
+  Dimensions,
   FlatList,
   Image,
   Keyboard,
@@ -24,6 +25,7 @@ import { CircleOutlineButton } from '../components/BentoCards';
 import { CallsModal } from '../components/CallsModal';
 import { ChatMemeExploreModal } from '../components/ChatMemeExploreModal';
 import { FullEmojiPicker } from '../components/FullEmojiPicker';
+import { uploadMediaFile } from '../api/mediaUpload';
 import { FONTS } from '../theme/fonts';
 import {
   DEFAULT_API_URL,
@@ -37,6 +39,35 @@ const CHAT_ICEBREAKERS = ['👋 Hey!', '😂 Meme?', '🔥 What’s up?', '☕ F
 const DOUBLE_TAP_MS = 300;
 const getTapTimeMs = () => Date.now();
 
+function computeAndroidKbOffset(
+  measuredHeight,
+  kbHeight,
+  kbScreenY,
+  idleHeight,
+  topAllowance,
+) {
+  if (Platform.OS !== 'android' || kbHeight <= 0 || measuredHeight <= 0) {
+    return 0;
+  }
+  const screenH = Dimensions.get('screen').height;
+  // If the measured view + keyboard already fit within the screen height,
+  // Android (adjustResize) has already shrunk the Modal window above the keyboard.
+  if (measuredHeight + kbHeight + topAllowance <= screenH + 48) {
+    return 0;
+  }
+  const shrunkFromIdle =
+    idleHeight > 0 ? Math.max(0, idleHeight - measuredHeight) : 0;
+  if (shrunkFromIdle > kbHeight * 0.5) {
+    return 0;
+  }
+  const kbTop =
+    kbScreenY > 0 && kbScreenY < screenH ? kbScreenY : screenH - kbHeight;
+  return Math.min(
+    kbHeight,
+    Math.max(0, Math.round(measuredHeight + topAllowance - kbTop)),
+  );
+}
+
 export function ChatRoomScreen({
   contact,
   contacts = [],
@@ -48,6 +79,7 @@ export function ChatRoomScreen({
   theme,
   isMuted = false,
   isPeerTyping = false,
+  isSavedMessages = false,
   onTypingChange,
   compactDensity,
   searchOpen,
@@ -69,8 +101,10 @@ export function ChatRoomScreen({
   const [exploreInitialItem, setExploreInitialItem] = useState(null);
   const [emojiPickerOpen, setEmojiPickerOpen] = useState(false);
   const [keyboardHeight, setKeyboardHeight] = useState(292);
+  const [keyboardOpen, setKeyboardOpen] = useState(false);
   const [androidKbOffset, setAndroidKbOffset] = useState(0);
   const lastKbHeightRef = useRef(0);
+  const lastKbScreenYRef = useRef(0);
   const [stagedImage, setStagedImage] = useState(null);
   const [uploadingMedia, setUploadingMedia] = useState(false);
   const [selectedMsg, setSelectedMsg] = useState(null);
@@ -110,11 +144,16 @@ export function ChatRoomScreen({
   };
 
   const insets = useSafeAreaInsets();
+  const insetsRef = useRef(insets);
+  useEffect(() => {
+    insetsRef.current = insets;
+  }, [insets]);
   const listRef = useRef(null);
   const lastTapRef = useRef({ id: null, ts: 0 });
   const inputRef = useRef(null);
   const idleHeightRef = useRef(0);
   const currentHeightRef = useRef(0);
+  const lastWidthRef = useRef(0);
   const keyboardOpenRef = useRef(false);
   const pendingEmojiOpenRef = useRef(false);
   const typingTimeoutRef = useRef(null);
@@ -179,17 +218,24 @@ export function ChatRoomScreen({
 
     const showSub = Keyboard.addListener(showEvent, (e) => {
       keyboardOpenRef.current = true;
+      setKeyboardOpen(true);
       pendingEmojiOpenRef.current = false;
       const h = Math.round(e?.endCoordinates?.height || 0);
+      const screenY = Math.round(e?.endCoordinates?.screenY || 0);
       if (h > 140) {
         setKeyboardHeight(h);
         if (Platform.OS === 'android') {
           lastKbHeightRef.current = h;
-          const shrunk =
-            idleHeightRef.current > 0 && currentHeightRef.current > 0
-              ? Math.max(0, idleHeightRef.current - currentHeightRef.current)
-              : 0;
-          setAndroidKbOffset(Math.max(0, h - shrunk));
+          lastKbScreenYRef.current = screenY;
+          setAndroidKbOffset(
+            computeAndroidKbOffset(
+              currentHeightRef.current,
+              h,
+              screenY,
+              idleHeightRef.current,
+              Math.max(getModalTopInset(insetsRef.current), 0),
+            ),
+          );
         }
       }
       setEmojiPickerOpen(false);
@@ -198,8 +244,10 @@ export function ChatRoomScreen({
 
     const hideSub = Keyboard.addListener(hideEvent, () => {
       keyboardOpenRef.current = false;
+      setKeyboardOpen(false);
       if (Platform.OS === 'android') {
         lastKbHeightRef.current = 0;
+        lastKbScreenYRef.current = 0;
         setAndroidKbOffset(0);
       }
       if (pendingEmojiOpenRef.current) {
@@ -252,43 +300,37 @@ export function ChatRoomScreen({
       const result = await ImagePicker.launchImageLibraryAsync({
         mediaTypes: ['images', 'videos'],
         quality: 0.78,
-        base64: true,
       });
       if (result.canceled || !result.assets?.[0]) return;
       const asset = result.assets[0];
-      const isVid = asset.type === 'video' || isVideoMedia(asset.uri || asset.fileName || '');
+      const isVid =
+        asset.type === 'video' ||
+        String(asset.mimeType || '').toLowerCase().startsWith('video/') ||
+        isVideoMedia(asset.uri || asset.fileName || '');
 
       setUploadingMedia(true);
       try {
-        const formData = new FormData();
-        const filename = asset.fileName || (isVid ? 'meme_video.mp4' : 'meme_photo.jpg');
-        const mimeType = asset.mimeType || (isVid ? 'video/mp4' : 'image/jpeg');
-        formData.append('file', { uri: asset.uri, name: filename, type: mimeType });
-
-        const res = await fetch(`${apiUrl}/api/media/upload`, {
-          method: 'POST',
-          headers: authToken ? { Authorization: `Bearer ${authToken}` } : undefined,
-          body: formData,
+        const uploaded = await uploadMediaFile({
+          apiUrl,
+          authToken,
+          asset,
+          prefix: isVid ? 'chat_video' : 'chat_image',
+          forceVideo: isVid,
         });
-        if (res.ok) {
-          const uploaded = await res.json();
-          setStagedImage({
-            name: filename,
-            dataUrl: uploaded.url,
-            previewUri: asset.uri,
-            mediaType: uploaded.media_type,
-          });
-          setUploadingMedia(false);
+        setStagedImage({
+          name: uploaded.filename || asset.fileName || (isVid ? 'meme_video.mp4' : 'meme_photo.jpg'),
+          dataUrl: uploaded.url,
+          previewUri: asset.uri,
+          mediaType: uploaded.media_type,
+        });
+        setUploadingMedia(false);
+        return;
+      } catch (uploadErr) {
+        setUploadingMedia(false);
+        if (isVid) {
+          onNotify(uploadErr?.message || 'Video upload failed. Check your connection.', 'info');
           return;
         }
-      } catch {
-        // Fallback below
-      }
-      setUploadingMedia(false);
-
-      if (isVid) {
-        onNotify('Start server on port 8000 for video upload.', 'info');
-        return;
       }
 
       const dataUrl = asset.base64
@@ -355,13 +397,24 @@ export function ChatRoomScreen({
   };
 
   const handleRootLayout = (event) => {
-    const height = event.nativeEvent.layout.height;
+    const { height, width } = event.nativeEvent.layout;
     currentHeightRef.current = height;
-    if (!keyboardOpenRef.current) {
+    if (lastWidthRef.current > 0 && Math.abs(width - lastWidthRef.current) > 2) {
       idleHeightRef.current = height;
-    } else if (Platform.OS === 'android' && lastKbHeightRef.current > 0) {
-      const shrunk = Math.max(0, idleHeightRef.current - height);
-      setAndroidKbOffset(Math.max(0, lastKbHeightRef.current - shrunk));
+    } else if (!keyboardOpenRef.current || height > idleHeightRef.current) {
+      idleHeightRef.current = Math.max(idleHeightRef.current, height);
+    }
+    lastWidthRef.current = width;
+    if (Platform.OS === 'android' && keyboardOpenRef.current && lastKbHeightRef.current > 0) {
+      setAndroidKbOffset(
+        computeAndroidKbOffset(
+          height,
+          lastKbHeightRef.current,
+          lastKbScreenYRef.current,
+          idleHeightRef.current,
+          Math.max(getModalTopInset(insetsRef.current), 0),
+        ),
+      );
     }
   };
 
@@ -412,64 +465,94 @@ export function ChatRoomScreen({
         />
 
         <Pressable
+          disabled={isSavedMessages}
           onPress={() => (onOpenUserProfile ? onOpenUserProfile(contact) : onOpenDetails?.())}
-          style={({ pressed }) => [styles.headerPerson, pressed && { opacity: 0.78 }]}
-          accessibilityLabel={`View ${contact.name}'s profile`}
+          style={({ pressed }) => [styles.headerPerson, !isSavedMessages && pressed && { opacity: 0.78 }]}
+          accessibilityLabel={isSavedMessages ? 'Saved Messages' : `View ${contact.name}'s profile`}
         >
-          <Avatar person={contact} size={40} online={isOnline} theme={theme} apiUrl={apiUrl} />
+          {isSavedMessages ? (
+            <View
+              style={{
+                width: 40,
+                height: 40,
+                borderRadius: 20,
+                alignItems: 'center',
+                justifyContent: 'center',
+                backgroundColor: theme.accentSoft,
+                borderWidth: 1,
+                borderColor: theme.accentBorder,
+              }}
+            >
+              <Ionicons name="bookmark" size={18} color={theme.accentInk} />
+            </View>
+          ) : (
+            <Avatar person={contact} size={40} online={isOnline} theme={theme} apiUrl={apiUrl} />
+          )}
           <View style={{ flex: 1 }}>
             <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
               <Text style={[styles.headerName, { color: theme.ink }]} numberOfLines={1}>
-                {contact.name}
+                {isSavedMessages ? 'Saved Messages' : contact.name}
               </Text>
-              {isMuted && (
+              {!isSavedMessages && isMuted && (
                 <Ionicons name="notifications-off" size={13} color={theme.muted} />
               )}
             </View>
             <Text
               style={[
                 styles.headerStatus,
-                { color: isPeerTyping || isOnline ? theme.green : theme.muted },
+                {
+                  color: isSavedMessages
+                    ? theme.muted
+                    : isPeerTyping || isOnline
+                      ? theme.green
+                      : theme.muted,
+                },
               ]}
               numberOfLines={1}
             >
-              {isPeerTyping
-                ? 'typing...'
-                : contact.status && contact.status.toLowerCase() !== 'offline'
-                  ? contact.status
-                  : formatLastSeen(contact.last_seen)}
+              {isSavedMessages
+                ? 'Only you can see this'
+                : isPeerTyping
+                  ? 'typing...'
+                  : contact.status && contact.status.toLowerCase() !== 'offline'
+                    ? contact.status
+                    : formatLastSeen(contact.last_seen)}
             </Text>
           </View>
         </Pressable>
 
         <View style={styles.headerActions}>
-          <Pressable
-            onPress={() => startCall('audio')}
-            style={[
-              styles.circleHeaderBtn,
-              { backgroundColor: theme.surface, borderColor: theme.line },
-            ]}
-            accessibilityLabel="Voice call"
-          >
-            <Ionicons name="call-outline" size={18} color={theme.ink} />
-          </Pressable>
-          <Pressable
-            onPress={() => startCall('video')}
-            style={[
-              styles.circleHeaderBtn,
-              { backgroundColor: theme.surface, borderColor: theme.line },
-            ]}
-            accessibilityLabel="Video call"
-          >
-            <Ionicons name="videocam-outline" size={19} color={theme.ink} />
-          </Pressable>
+          {!isSavedMessages && (
+            <>
+              <Pressable
+                onPress={() => startCall('audio')}
+                style={[
+                  styles.circleHeaderBtn,
+                  { backgroundColor: theme.surface, borderColor: theme.line },
+                ]}
+                accessibilityLabel="Voice call"
+              >
+                <Ionicons name="call-outline" size={18} color={theme.ink} />
+              </Pressable>
+              <Pressable
+                onPress={() => startCall('video')}
+                style={[
+                  styles.circleHeaderBtn,
+                  { backgroundColor: theme.surface, borderColor: theme.line },
+                ]}
+                accessibilityLabel="Video call"
+              >
+                <Ionicons name="videocam-outline" size={19} color={theme.ink} />
+              </Pressable>
+            </>
+          )}
           <Pressable
             onPress={onToggleSearch}
             style={[
               styles.circleHeaderBtn,
               {
-                backgroundColor: searchOpen ? theme.heroBg || theme.accent : theme.surface,
-                borderColor: searchOpen ? theme.heroBg || theme.accent : theme.line,
+                backgroundColor: searchOpen ? theme.accentSoft : theme.surface,
+                borderColor: searchOpen ? theme.accent : theme.line,
               },
             ]}
             accessibilityLabel="Search messages"
@@ -477,7 +560,7 @@ export function ChatRoomScreen({
             <Ionicons
               name="search"
               size={18}
-              color={searchOpen ? '#ffffff' : theme.ink}
+              color={searchOpen ? theme.accentInk : theme.ink}
             />
           </Pressable>
         </View>
@@ -535,12 +618,36 @@ export function ChatRoomScreen({
               { backgroundColor: theme.surface2, borderColor: theme.line },
             ]}
           >
-            <Text style={{ color: theme.muted, fontSize: 13.5, fontFamily: FONTS.medium, textAlign: 'center' }}>
+            {isSavedMessages && !normalizedSearch && (
+              <View
+                style={{
+                  width: 44,
+                  height: 44,
+                  borderRadius: 22,
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  backgroundColor: theme.accentSoft,
+                  borderWidth: 1,
+                  borderColor: theme.accentBorder,
+                  marginBottom: 4,
+                }}
+              >
+                <Ionicons name="bookmark" size={20} color={theme.accentInk} />
+              </View>
+            )}
+            <Text style={{ color: isSavedMessages && !normalizedSearch ? theme.ink : theme.muted, fontSize: 13.5, fontFamily: isSavedMessages && !normalizedSearch ? FONTS.displayBold : FONTS.medium, textAlign: 'center' }}>
               {normalizedSearch
                 ? `No matches for "${searchQuery}".`
-                : `Say hi to ${contact.name}`}
+                : isSavedMessages
+                  ? 'Your Saved Messages'
+                  : `Say hi to ${contact.name}`}
             </Text>
-            {!normalizedSearch && (
+            {isSavedMessages && !normalizedSearch && (
+              <Text style={{ color: theme.muted, fontSize: 12.5, fontFamily: FONTS.regular, textAlign: 'center', maxWidth: 250 }}>
+                Save notes, links, photos, videos, and chats here. Only you can see this.
+              </Text>
+            )}
+            {!normalizedSearch && !isSavedMessages && (
               <View style={styles.icebreakersRow}>
                 {CHAT_ICEBREAKERS.map((line) => (
                   <Pressable
@@ -920,7 +1027,10 @@ export function ChatRoomScreen({
           {
             backgroundColor: theme.surface,
             borderTopColor: theme.line,
-            paddingBottom: !emojiPickerOpen ? Math.max(10, insets.bottom || 0) : 10,
+            paddingBottom:
+              !emojiPickerOpen && !keyboardOpen
+                ? Math.max(10, insets.bottom || 0)
+                : 10,
           },
         ]}
       >
@@ -996,7 +1106,13 @@ export function ChatRoomScreen({
                 setEmojiPickerOpen(false);
                 setTimeout(() => listRef.current?.scrollToEnd({ animated: true }), 120);
               }}
-              placeholder={stagedImage ? 'Add caption...' : 'Message...'}
+              placeholder={
+                stagedImage
+                  ? 'Add caption...'
+                  : isSavedMessages
+                    ? 'Write a note or save a link...'
+                    : 'Message...'
+              }
               placeholderTextColor={theme.muted}
               style={[styles.textInput, { color: theme.ink }]}
             />

@@ -170,7 +170,7 @@ def detect_media_ext_from_magic(header: bytes) -> Optional[str]:
         return ".gif"
     if len(header) >= 12 and header[:4] == b"RIFF" and header[8:12] == b"WEBP":
         return ".webp"
-    if len(header) >= 8 and header[4:8] == b"ftyp":
+    if len(header) >= 8 and header[4:8] in (b"ftyp", b"moov", b"wide", b"mdat"):
         return ".mp4"
     if len(header) >= 4 and header[:4] == b"\x1a\x45\xdf\xa3":
         return ".webm"
@@ -1515,6 +1515,7 @@ async def upload_media(
         elif content_type.startswith("image/"):
             ext = ".png" if "png" in content_type else ".webp" if "webp" in content_type else ".jpg"
 
+    sniff_needed = False
     if ext in ALLOWED_IMAGE_EXTS:
         media_type = "image"
         max_bytes = MAX_IMAGE_BYTES
@@ -1523,55 +1524,92 @@ async def upload_media(
         max_bytes = MAX_VIDEO_BYTES
         if ext not in ALLOWED_VIDEO_EXTS:
             ext = ".mp4"
+    elif content_type in ("", "application/octet-stream", "binary/octet-stream"):
+        # Defer format decision until we inspect magic bytes from the first chunk.
+        media_type = "video"
+        max_bytes = MAX_VIDEO_BYTES
+        sniff_needed = True
     else:
         raise HTTPException(
             status_code=400,
             detail="Unsupported media format. Allowed: JPG, PNG, WEBP, GIF, MP4, WEBM, MOV, M4V, 3GP, MKV.",
         )
 
-    chunks = []
-    total_size = 0
-    while True:
-        chunk = await file.read(1024 * 256)
-        if not chunk:
-            break
-        total_size += len(chunk)
-        if total_size > max_bytes:
-            raise HTTPException(
-                status_code=413,
-                detail=f"File exceeds maximum size ({max_bytes // (1024 * 1024)} MB).",
-            )
-        chunks.append(chunk)
-
-    if total_size == 0:
-        raise HTTPException(status_code=400, detail="Uploaded file is empty.")
-
-    content = b"".join(chunks)
-    if not verify_magic_bytes(content[:32], ext):
-        detected_ext = detect_media_ext_from_magic(content[:32])
-        if detected_ext and (
-            (media_type == "image" and detected_ext in ALLOWED_IMAGE_EXTS)
-            or (media_type == "video" and detected_ext in ALLOWED_VIDEO_EXTS)
-        ):
-            ext = detected_ext
-        elif media_type == "video" and (content_type.startswith("video/") or ext in ALLOWED_VIDEO_EXTS):
-            # Allow valid mobile video containers whose header atom is past byte 32
-            pass
-        else:
-            raise HTTPException(
-                status_code=400,
-                detail="File content does not match its declared extension.",
-            )
-
     UPLOADS_DIR.mkdir(parents=True, exist_ok=True)
-    stored_name = f"{uuid.uuid4().hex}{ext}"
-    target_path = (UPLOADS_DIR / stored_name).resolve()
-    if UPLOADS_DIR.resolve() not in target_path.parents:
+    tmp_path = (UPLOADS_DIR / f".tmp_{uuid.uuid4().hex}").resolve()
+    if UPLOADS_DIR.resolve() not in tmp_path.parents:
         raise HTTPException(status_code=403, detail="Invalid target path.")
 
-    target_path.write_bytes(content)
+    header = bytearray()
+    total_size = 0
+    try:
+        with tmp_path.open("wb") as out_fp:
+            while True:
+                chunk = await file.read(1024 * 256)
+                if not chunk:
+                    break
+                if len(header) < 64:
+                    header.extend(chunk[: 64 - len(header)])
+                total_size += len(chunk)
+                if total_size > max_bytes:
+                    raise HTTPException(
+                        status_code=413,
+                        detail=f"File exceeds maximum size ({max_bytes // (1024 * 1024)} MB).",
+                    )
+                out_fp.write(chunk)
+
+        if total_size == 0:
+            raise HTTPException(status_code=400, detail="Uploaded file is empty.")
+
+        header_bytes = bytes(header)
+        if sniff_needed:
+            detected_ext = detect_media_ext_from_magic(header_bytes)
+            if detected_ext in ALLOWED_IMAGE_EXTS:
+                ext = detected_ext
+                media_type = "image"
+                if total_size > MAX_IMAGE_BYTES:
+                    raise HTTPException(
+                        status_code=413,
+                        detail=f"File exceeds maximum size ({MAX_IMAGE_BYTES // (1024 * 1024)} MB).",
+                    )
+            elif detected_ext in ALLOWED_VIDEO_EXTS:
+                ext = detected_ext
+                media_type = "video"
+            else:
+                raise HTTPException(
+                    status_code=400,
+                    detail="Unsupported media format. Allowed: JPG, PNG, WEBP, GIF, MP4, WEBM, MOV, M4V, 3GP, MKV.",
+                )
+        elif not verify_magic_bytes(header_bytes, ext):
+            detected_ext = detect_media_ext_from_magic(header_bytes)
+            if detected_ext and (
+                (media_type == "image" and detected_ext in ALLOWED_IMAGE_EXTS)
+                or (media_type == "video" and detected_ext in ALLOWED_VIDEO_EXTS)
+            ):
+                ext = detected_ext
+            elif media_type == "video" and (content_type.startswith("video/") or ext in ALLOWED_VIDEO_EXTS):
+                # Allow valid mobile video containers whose header atom is past byte 64
+                pass
+            else:
+                raise HTTPException(
+                    status_code=400,
+                    detail="File content does not match its declared extension.",
+                )
+
+        stored_name = f"{uuid.uuid4().hex}{ext}"
+        target_path = (UPLOADS_DIR / stored_name).resolve()
+        if UPLOADS_DIR.resolve() not in target_path.parents:
+            raise HTTPException(status_code=403, detail="Invalid target path.")
+
+        tmp_path.replace(target_path)
+    except Exception:
+        if tmp_path.exists():
+            tmp_path.unlink(missing_ok=True)
+        raise
+
     mime_out = ALLOWED_IMAGE_EXTS.get(ext) or ALLOWED_VIDEO_EXTS.get(ext) or content_type or "application/octet-stream"
-    persist_media_blob(stored_name, mime_out, content)
+    if total_size <= MAX_DB_MEDIA_BYTES:
+        persist_media_blob(stored_name, mime_out, target_path.read_bytes())
 
     thumb_url = None
     if media_type == "image":
@@ -1657,8 +1695,90 @@ def upload_media_base64(
     }
 
 
+def _get_user_counts(db, user_id: str) -> dict:
+    row = db.execute(
+        "SELECT id, followers_count FROM users WHERE LOWER(id)=LOWER(?)",
+        (user_id,),
+    ).fetchone()
+    uid = row["id"] if row else user_id
+    base_followers = (row["followers_count"] or 0) if row else 0
+    live_followers = db.execute(
+        "SELECT COUNT(*) FROM follows WHERE LOWER(target_id)=LOWER(?)",
+        (uid,),
+    ).fetchone()[0]
+    following_count = db.execute(
+        "SELECT COUNT(*) FROM follows WHERE LOWER(follower_id)=LOWER(?)",
+        (uid,),
+    ).fetchone()[0]
+    posts_count = db.execute(
+        """SELECT COUNT(*) FROM feed_posts
+           WHERE LOWER(author_id)=LOWER(?)
+             AND deleted_at IS NULL
+             AND archived_at IS NULL""",
+        (uid,),
+    ).fetchone()[0]
+    return {
+        "user_id": uid,
+        "followers_count": base_followers + live_followers,
+        "following_count": following_count,
+        "posts_count": posts_count,
+    }
+
+
+def _is_blocked(db, a: str, b: str) -> bool:
+    if not a or not b or a.lower() == b.lower():
+        return False
+    row = db.execute(
+        """SELECT 1 FROM blocks
+           WHERE (LOWER(blocker_id)=LOWER(?) AND LOWER(blocked_id)=LOWER(?))
+              OR (LOWER(blocker_id)=LOWER(?) AND LOWER(blocked_id)=LOWER(?))
+           LIMIT 1""",
+        (a, b, b, a),
+    ).fetchone()
+    return row is not None
+
+
+def _is_connected(db, a: str, b: str) -> bool:
+    if not a or not b or a.lower() == b.lower():
+        return False
+    row = db.execute(
+        """SELECT 1 FROM follows
+           WHERE (LOWER(follower_id)=LOWER(?) AND LOWER(target_id)=LOWER(?))
+              OR (LOWER(follower_id)=LOWER(?) AND LOWER(target_id)=LOWER(?))
+           LIMIT 1""",
+        (a, b, b, a),
+    ).fetchone()
+    return row is not None
+
+
+def _get_connected_and_blocked_sets(db, user_id: str) -> tuple[set[str], set[str]]:
+    uid_low = (user_id or "").lower()
+    if not uid_low:
+        return set(), set()
+    following_rows = db.execute(
+        "SELECT LOWER(target_id) AS pid FROM follows WHERE LOWER(follower_id)=?",
+        (uid_low,),
+    ).fetchall()
+    follower_rows = db.execute(
+        "SELECT LOWER(follower_id) AS pid FROM follows WHERE LOWER(target_id)=?",
+        (uid_low,),
+    ).fetchall()
+    blocked_rows = db.execute(
+        """SELECT LOWER(blocked_id) AS pid FROM blocks WHERE LOWER(blocker_id)=?
+           UNION
+           SELECT LOWER(blocker_id) AS pid FROM blocks WHERE LOWER(blocked_id)=?""",
+        (uid_low, uid_low),
+    ).fetchall()
+    connected = {r["pid"] for r in following_rows if r["pid"] and r["pid"] != uid_low} | {
+        r["pid"] for r in follower_rows if r["pid"] and r["pid"] != uid_low
+    }
+    blocked = {r["pid"] for r in blocked_rows if r["pid"] and r["pid"] != uid_low}
+    return connected, blocked
+
+
 @app.get("/api/users")
 def get_users(viewer_id: str = "kalpesh"):
+    viewer_low = (viewer_id or "").lower()
     with connect_db() as db:
         rows = db.execute(
             """SELECT id,name,handle,status,color,avatar,unread,bio,followers_count,
@@ -1668,12 +1788,18 @@ def get_users(viewer_id: str = "kalpesh"):
                ORDER BY rowid"""
         ).fetchall()
         following_rows = db.execute(
-            "SELECT target_id FROM follows WHERE follower_id=?",
+            "SELECT target_id FROM follows WHERE LOWER(follower_id)=LOWER(?)",
             (viewer_id,),
         ).fetchall()
         follower_rows = db.execute(
-            "SELECT follower_id FROM follows WHERE target_id=?",
+            "SELECT follower_id FROM follows WHERE LOWER(target_id)=LOWER(?)",
             (viewer_id,),
+        ).fetchall()
+        blocked_rows = db.execute(
+            """SELECT LOWER(blocked_id) AS pid FROM blocks WHERE LOWER(blocker_id)=LOWER(?)
+               UNION
+               SELECT LOWER(blocker_id) AS pid FROM blocks WHERE LOWER(blocked_id)=LOWER(?)""",
+            (viewer_id, viewer_id),
         ).fetchall()
         follow_counts_rows = db.execute(
             "SELECT target_id, COUNT(*) AS cnt FROM follows GROUP BY target_id"
@@ -1682,7 +1808,10 @@ def get_users(viewer_id: str = "kalpesh"):
             "SELECT follower_id, COUNT(*) AS cnt FROM follows GROUP BY follower_id"
         ).fetchall()
         post_counts_rows = db.execute(
-            "SELECT LOWER(author_id) AS aid, COUNT(*) AS cnt FROM feed_posts WHERE author_id != '' GROUP BY LOWER(author_id)"
+            """SELECT LOWER(author_id) AS aid, COUNT(*) AS cnt
+               FROM feed_posts
+               WHERE author_id != '' AND deleted_at IS NULL AND archived_at IS NULL
+               GROUP BY LOWER(author_id)"""
         ).fetchall()
         unread_rows = db.execute(
             """SELECT LOWER(sender_id) AS sid, COUNT(*) AS cnt
@@ -1691,20 +1820,27 @@ def get_users(viewer_id: str = "kalpesh"):
                  AND LOWER(sender_id) != LOWER(?)
                  AND (seen IS NULL OR seen = 0)
                GROUP BY LOWER(sender_id)""",
-            (f"{viewer_id.lower()}:%", f"%:{viewer_id.lower()}", viewer_id),
+            (f"{viewer_low}:%", f"%:{viewer_low}", viewer_id),
         ).fetchall()
 
-    following_set = {r["target_id"] for r in following_rows}
-    followers_of_viewer = {r["follower_id"] for r in follower_rows}
+    following_low = {str(r["target_id"]).lower() for r in following_rows if r["target_id"]}
+    followers_low = {str(r["follower_id"]).lower() for r in follower_rows if r["follower_id"]}
+    blocked_low = {str(r["pid"]).lower() for r in blocked_rows if r["pid"]}
+    connected_low = (following_low | followers_low) - blocked_low
     extra_followers = {r["target_id"]: r["cnt"] for r in follow_counts_rows}
     following_totals = {r["follower_id"]: r["cnt"] for r in following_counts_rows}
     posts_totals = {r["aid"]: r["cnt"] for r in post_counts_rows}
-    unread_totals = {r["sid"]: r["cnt"] for r in unread_rows}
+    unread_totals = {
+        r["sid"]: r["cnt"]
+        for r in unread_rows
+        if r["sid"] != viewer_low and r["sid"] in connected_low
+    }
 
     now_dt = datetime.now(timezone.utc)
     result = []
     for row in rows:
         uid = row["id"]
+        uid_low = uid.lower()
         item = dict(row)
         is_online = is_user_online(uid)
         if not is_online and row["last_seen"]:
@@ -1720,12 +1856,13 @@ def get_users(viewer_id: str = "kalpesh"):
         item["verified"] = bool(row["verified"])
         item["role"] = row["role"] or "Member"
         item["specialty"] = row["specialty"] or ""
-        item["is_following"] = uid in following_set
-        item["follows_viewer"] = uid in followers_of_viewer
+        item["is_following"] = uid_low in following_low
+        item["follows_viewer"] = uid_low in followers_low
+        item["is_blocked"] = uid_low in blocked_low
         item["followers_count"] = (row["followers_count"] or 0) + extra_followers.get(uid, 0)
         item["following_count"] = following_totals.get(uid, 0)
-        item["posts_count"] = posts_totals.get(uid.lower(), 0)
-        item["unread"] = unread_totals.get(uid.lower(), 0)
+        item["posts_count"] = posts_totals.get(uid_low, 0)
+        item["unread"] = unread_totals.get(uid_low, 0)
         result.append(item)
     return result
 
@@ -1771,7 +1908,10 @@ def get_user_profile(user_id: str, viewer_id: str = "kalpesh"):
             (uid,),
         ).fetchone()[0]
         posts_count = db.execute(
-            "SELECT COUNT(*) FROM feed_posts WHERE LOWER(author_id)=LOWER(?) OR (author_id='' AND LOWER(handle)=LOWER(?))",
+            """SELECT COUNT(*) FROM feed_posts
+               WHERE (LOWER(author_id)=LOWER(?) OR (author_id='' AND LOWER(handle)=LOWER(?)))
+                 AND deleted_at IS NULL
+                 AND archived_at IS NULL""",
             (uid, row["handle"]),
         ).fetchone()[0]
 
@@ -1930,30 +2070,29 @@ async def toggle_follow(
                 (follower_id, target_id),
             )
 
-        live_followers = db.execute(
-            "SELECT COUNT(*) FROM follows WHERE target_id=?",
-            (target_id,),
-        ).fetchone()[0]
-        viewer_following = db.execute(
-            "SELECT COUNT(*) FROM follows WHERE follower_id=?",
-            (follower_id,),
-        ).fetchone()[0]
+        target_counts = _get_user_counts(db, target_id)
+        follower_counts = _get_user_counts(db, follower_id)
         follows_back = db.execute(
-            "SELECT 1 FROM follows WHERE follower_id=? AND target_id=?",
+            "SELECT 1 FROM follows WHERE LOWER(follower_id)=LOWER(?) AND LOWER(target_id)=LOWER(?)",
             (target_id, follower_id),
         ).fetchone() is not None
 
-    total_followers = (target["followers_count"] or 0) + live_followers
     res_payload = {
         "type": "follow_update",
         "target_id": target_id,
         "follower_id": follower_id,
         "is_following": payload.following,
         "follows_viewer": follows_back,
-        "followers_count": total_followers,
-        "following_count": viewer_following,
+        "followers_count": target_counts["followers_count"],
+        "following_count": follower_counts["following_count"],
+        "target_following_count": target_counts["following_count"],
+        "follower_followers_count": follower_counts["followers_count"],
     }
     await send_to_users([target_id, follower_id], res_payload)
+    await broadcast_ws({
+        "type": "counts_update",
+        "users": [target_counts, follower_counts],
+    })
     if payload.following:
         await create_notification(
             target_id,
@@ -2339,6 +2478,10 @@ async def create_community_post(
             ),
         )
         post_id = cursor.lastrowid
+        comm_posts_count = db.execute(
+            "SELECT COUNT(*) FROM community_posts WHERE community_id=?",
+            (community_id,),
+        ).fetchone()[0]
 
     post_obj = {
         "id": post_id,
@@ -2355,8 +2498,14 @@ async def create_community_post(
         "likes": 0,
         "created_at": created_at,
         "time": "Just now",
+        "posts_count": comm_posts_count,
     }
-    await broadcast_ws({"type": "community_post", "community_id": community_id, "post": post_obj})
+    await broadcast_ws({
+        "type": "community_post",
+        "community_id": community_id,
+        "post": post_obj,
+        "posts_count": comm_posts_count,
+    })
     return post_obj
 
 
@@ -2389,31 +2538,43 @@ async def update_community_post_like(
 def get_conversation_previews(
     current_user: dict = Depends(require_user),
 ):
-    uid = current_user["id"]
+    uid = current_user["id"].strip()
+    uid_low = uid.lower()
     with connect_db() as db:
+        connected_low, blocked_low = _get_connected_and_blocked_sets(db, uid)
         rows = db.execute(
             """SELECT id,conversation_id,sender_id,text,meme_url,media_type,created_at,seen
                FROM messages
-               WHERE conversation_id LIKE ?
+               WHERE LOWER(conversation_id) LIKE ?
                ORDER BY id DESC LIMIT 500""",
-            (f"%{uid}%",),
+            (f"%{uid_low}%",),
         ).fetchall()
     previews: dict = {}
+    seen_keys: set[str] = set()
     for row in rows:
         parts = [p.strip() for p in (row["conversation_id"] or "").split(":") if p.strip()]
-        if len(parts) != 2 or uid not in parts:
+        if len(parts) != 2:
             continue
-        peer_id = parts[1] if parts[0] == uid else parts[0]
-        if peer_id in previews:
+        p0_low, p1_low = parts[0].lower(), parts[1].lower()
+        if uid_low not in (p0_low, p1_low):
             continue
+        is_saved = p0_low == uid_low and p1_low == uid_low
+        peer_id = uid if is_saved else (parts[1] if p0_low == uid_low else parts[0])
+        peer_low = peer_id.lower()
+        if peer_low in seen_keys:
+            continue
+        if not is_saved and (peer_low in blocked_low or peer_low not in connected_low):
+            continue
+        seen_keys.add(peer_low)
         previews[peer_id] = {
             "id": row["id"],
             "sender_id": row["sender_id"],
-            "from": "me" if row["sender_id"] == uid else "them",
+            "from": "me" if (row["sender_id"] or "").lower() == uid_low else "them",
             "text": row["text"],
             "meme": row["meme_url"],
             "media_type": infer_media_type(row["meme_url"], row["media_type"]),
-            "seen": bool(row["seen"]),
+            "seen": True if is_saved else bool(row["seen"]),
+            "is_saved_messages": is_saved,
             "time": format_message_time(row["created_at"]),
             "created_at": row["created_at"],
         }
@@ -2427,29 +2588,38 @@ def get_messages(
     offset: int = 0,
     current_user: dict = Depends(require_user),
 ):
-    participants = conversation_id.split(":")
-    if len(participants) != 2 or current_user["id"] not in participants:
+    uid = current_user["id"].strip()
+    uid_low = uid.lower()
+    participants = [p.strip() for p in conversation_id.split(":") if p.strip()]
+    if len(participants) != 2 or uid_low not in (participants[0].lower(), participants[1].lower()):
         raise HTTPException(status_code=403, detail="This conversation is not assigned to the active account")
+    is_saved = participants[0].lower() == uid_low and participants[1].lower() == uid_low
+    peer_id = uid if is_saved else (participants[1] if participants[0].lower() == uid_low else participants[0])
     safe_limit = max(1, min(limit, 200))
     safe_offset = max(0, offset)
     with connect_db() as db:
+        if not is_saved:
+            if _is_blocked(db, uid, peer_id):
+                raise HTTPException(status_code=403, detail="You cannot view messages with this user")
+            if not _is_connected(db, uid, peer_id):
+                raise HTTPException(status_code=403, detail="You can only chat with your followers or people you follow")
         rows = db.execute(
             """SELECT id,sender_id,text,meme_url,media_type,reply_to_text,reply_to_sender,reaction,created_at,seen,seen_at
-               FROM messages WHERE conversation_id=?
+               FROM messages WHERE LOWER(conversation_id)=LOWER(?)
                ORDER BY id ASC LIMIT ? OFFSET ?""",
-            (conversation_id, safe_limit, safe_offset),
+            (conversation_id.strip(), safe_limit, safe_offset),
         ).fetchall()
     return [
         {
             "id": row["id"],
-            "from": "me" if row["sender_id"] == current_user["id"] else "them",
+            "from": "me" if (row["sender_id"] or "").lower() == uid_low else "them",
             "text": row["text"],
             "meme": row["meme_url"],
             "media_type": infer_media_type(row["meme_url"], row["media_type"]),
             "reply_to_text": row["reply_to_text"],
             "reply_to_sender": row["reply_to_sender"],
             "reaction": row["reaction"],
-            "seen": bool(row["seen"]),
+            "seen": True if is_saved else bool(row["seen"]),
             "seen_at": row["seen_at"],
             "created_at": row["created_at"],
             "time": format_message_time(row["created_at"]),
@@ -2463,10 +2633,15 @@ async def create_message(
     payload: MessageCreate,
     current_user: dict = Depends(require_user),
 ):
-    payload.sender_id = current_user["id"]
-    participants = payload.conversation_id.split(":")
-    if len(participants) != 2 or current_user["id"] not in participants:
+    uid = current_user["id"].strip()
+    uid_low = uid.lower()
+    payload.sender_id = uid
+    conv_id = payload.conversation_id.strip()
+    participants = [p.strip() for p in conv_id.split(":") if p.strip()]
+    if len(participants) != 2 or uid_low not in (participants[0].lower(), participants[1].lower()):
         raise HTTPException(status_code=403, detail="Cannot post to another user's conversation")
+    is_saved = participants[0].lower() == uid_low and participants[1].lower() == uid_low
+    peer_id = uid if is_saved else (participants[1] if participants[0].lower() == uid_low else participants[0])
     clean_text = payload.text.strip() if payload.text else None
     clean_meme = payload.meme_url.strip() if payload.meme_url else None
     clean_reply_text = payload.reply_to_text.strip() if payload.reply_to_text else None
@@ -2479,21 +2654,30 @@ async def create_message(
 
     media_type = infer_media_type(clean_meme, payload.media_type)
     created_at = utc_now_iso()
+    seen_val = 1 if is_saved else 0
+    seen_at_val = created_at if is_saved else None
 
     with connect_db() as db:
+        if not is_saved:
+            if _is_blocked(db, uid, peer_id):
+                raise HTTPException(status_code=403, detail="You cannot message this user")
+            if not _is_connected(db, uid, peer_id):
+                raise HTTPException(status_code=403, detail="You can only chat with your followers or people you follow")
         cursor = db.execute(
             """INSERT INTO messages
-               (conversation_id,sender_id,text,meme_url,media_type,reply_to_text,reply_to_sender,reaction,created_at,seen)
-               VALUES (?,?,?,?,?,?,?,NULL,?,0)""",
+               (conversation_id,sender_id,text,meme_url,media_type,reply_to_text,reply_to_sender,reaction,created_at,seen,seen_at)
+               VALUES (?,?,?,?,?,?,?,NULL,?,?,?)""",
             (
-                payload.conversation_id.strip(),
-                payload.sender_id.strip(),
+                f"{uid}:{uid}" if is_saved else conv_id,
+                uid,
                 clean_text,
                 clean_meme,
                 media_type,
                 clean_reply_text,
                 clean_reply_sender,
                 created_at,
+                seen_val,
+                seen_at_val,
             ),
         )
         message_id = cursor.lastrowid
@@ -2501,20 +2685,22 @@ async def create_message(
     message = {
         "type": "message",
         "id": message_id,
-        "conversation_id": payload.conversation_id.strip(),
-        "sender_id": payload.sender_id.strip(),
+        "conversation_id": f"{uid}:{uid}" if is_saved else conv_id,
+        "sender_id": uid,
         "text": clean_text,
         "meme": clean_meme,
         "media_type": media_type,
         "reply_to_text": clean_reply_text,
         "reply_to_sender": clean_reply_sender,
         "reaction": None,
-        "seen": False,
+        "seen": bool(is_saved),
+        "is_saved_messages": is_saved,
         "time": format_message_time(created_at),
         "created_at": created_at,
         **({"client_id": payload.client_id.strip()} if payload.client_id else {}),
     }
-    await send_to_users(payload.conversation_id.strip().split(":"), message)
+    recipients = [uid] if is_saved else participants
+    await send_to_users(recipients, message)
     return message
 
 
@@ -2529,6 +2715,8 @@ async def mark_messages_seen(
 ):
     me = current_user["id"].strip()
     peer = payload.peer_id.strip()
+    if peer.lower() == me.lower():
+        return {"ok": True, "updated": 0}
     conv_a = f"{me}:{peer}"
     conv_b = f"{peer}:{me}"
     now_iso = utc_now_iso()
@@ -2563,6 +2751,8 @@ async def react_to_message(
     payload: MessageReact,
     current_user: dict = Depends(require_user),
 ):
+    uid = current_user["id"].strip()
+    uid_low = uid.lower()
     clean_reaction = payload.reaction.strip() if payload.reaction else None
     with connect_db() as db:
         row = db.execute(
@@ -2571,8 +2761,8 @@ async def react_to_message(
         ).fetchone()
         if not row:
             raise HTTPException(status_code=404, detail="Message not found")
-        participants = (row["conversation_id"] or "").split(":")
-        if len(participants) != 2 or current_user["id"] not in participants:
+        participants = [p.strip() for p in (row["conversation_id"] or "").split(":") if p.strip()]
+        if len(participants) != 2 or uid_low not in (participants[0].lower(), participants[1].lower()):
             raise HTTPException(status_code=403, detail="Cannot react in another user's conversation")
         next_reaction = None if row["reaction"] == clean_reaction else clean_reaction
         db.execute("UPDATE messages SET reaction=? WHERE id=?", (next_reaction, message_id))
@@ -2583,17 +2773,17 @@ async def react_to_message(
         "conversation_id": conv_id,
         "reaction": next_reaction,
     }
-    await send_to_users(conv_id.split(":"), res)
+    await send_to_users(participants, res)
     if next_reaction:
         for rid in participants:
-            if rid and rid.lower() != current_user["id"].lower():
+            if rid and rid.lower() != uid_low:
                 await create_notification(
                     rid,
-                    current_user["id"],
+                    uid,
                     "reaction",
                     f"reacted {next_reaction} to your message",
                     "chat",
-                    current_user["id"],
+                    uid,
                 )
     return res
 
@@ -3043,7 +3233,9 @@ async def create_feed_post(
                 ),
             )
         created_post = _load_post_with_media(db, new_id)
+        author_counts = _get_user_counts(db, current_user["id"])
     await broadcast_ws({"type": "feed_post_created", "post": created_post})
+    await broadcast_ws({"type": "counts_update", "users": [author_counts]})
     return created_post
 
 
@@ -3175,7 +3367,9 @@ async def archive_feed_post(
             raise HTTPException(status_code=403, detail="You can only archive your own posts")
         db.execute("UPDATE feed_posts SET archived_at=? WHERE id=?", (utc_now_iso(), post_id))
         updated = _load_post_with_media(db, post_id)
+        author_counts = _get_user_counts(db, row["author_id"])
     await broadcast_ws({"type": "feed_post_updated", "post": updated})
+    await broadcast_ws({"type": "counts_update", "users": [author_counts]})
     return updated
 
 
@@ -3194,7 +3388,9 @@ async def unarchive_feed_post(
             raise HTTPException(status_code=403, detail="You can only unarchive your own posts")
         db.execute("UPDATE feed_posts SET archived_at=NULL WHERE id=?", (post_id,))
         updated = _load_post_with_media(db, post_id)
+        author_counts = _get_user_counts(db, row["author_id"])
     await broadcast_ws({"type": "feed_post_updated", "post": updated})
+    await broadcast_ws({"type": "counts_update", "users": [author_counts]})
     return updated
 
 
@@ -3219,7 +3415,9 @@ async def restore_feed_post(
         if row["archived_at"]:
             db.execute("UPDATE feed_posts SET archived_at=NULL WHERE id=?", (post_id,))
         updated = _load_post_with_media(db, post_id)
+        author_counts = _get_user_counts(db, row["author_id"])
     await broadcast_ws({"type": "feed_post_updated", "post": updated})
+    await broadcast_ws({"type": "counts_update", "users": [author_counts]})
     return updated
 
 
@@ -3260,8 +3458,10 @@ async def delete_feed_post(
             "UPDATE feed_posts SET deleted_at=COALESCE(deleted_at, ?) WHERE id=?",
             (utc_now_iso(), post_id),
         )
+        author_counts = _get_user_counts(db, row["author_id"])
     await broadcast_ws({"type": "feed_post_deleted", "post_id": post_id})
-    return {"deleted": True, "id": post_id}
+    await broadcast_ws({"type": "counts_update", "users": [author_counts]})
+    return {"deleted": True, "id": post_id, "posts_count": author_counts["posts_count"]}
 
 
 @app.post("/api/feed/{post_id}/like")
@@ -3358,7 +3558,10 @@ async def create_post_comment(
             (post_id, parent_id, reply_to_clean, current_user["user"]["name"], payload.text, created_at),
         )
         comment_id = cursor.lastrowid
-        new_count = (post["comments"] or 0) + 1
+        new_count = db.execute(
+            "SELECT COUNT(*) FROM post_comments WHERE post_id=?",
+            (post_id,),
+        ).fetchone()[0]
         db.execute("UPDATE feed_posts SET comments=? WHERE id=?", (new_count, post_id))
 
     comment_obj = {
@@ -3571,6 +3774,23 @@ async def mark_story_viewed(
             (story_id,),
         ).fetchone()[0]
     if is_new_view and story_author:
+        await send_to_users(
+            [story_author],
+            {
+                "type": "story_view",
+                "story_id": story_id,
+                "views_count": views_count,
+                "viewer": {
+                    "id": current_user["id"],
+                    "name": current_user["user"]["name"],
+                    "handle": current_user["user"]["handle"],
+                    "avatar": current_user["user"].get("avatar") or "",
+                    "avatar_url": current_user["user"].get("avatar_url") or "",
+                    "color": current_user["user"].get("color") or "#1D9BF0",
+                    "viewed_at": now_iso,
+                },
+            },
+        )
         await create_notification(
             story_author,
             current_user["id"],

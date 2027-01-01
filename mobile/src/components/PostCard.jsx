@@ -107,15 +107,15 @@ export function PostCard({
             style={[
               styles.followBtn,
               {
-                backgroundColor: isFollowing ? theme.surface2 : theme.ink,
-                borderColor: isFollowing ? theme.line : theme.ink,
+                backgroundColor: 'transparent',
+                borderColor: isFollowing ? theme.lineStrong : theme.ink,
               },
             ]}
           >
             <Text
               style={[
                 styles.followText,
-                { color: isFollowing ? theme.ink : theme.canvas },
+                { color: isFollowing ? theme.muted : theme.ink },
               ]}
             >
               {isFollowing ? 'Following' : 'Follow'}
@@ -138,7 +138,13 @@ export function PostCard({
       {Boolean(resolvedUrl) && (
         <Pressable onPress={handleMediaPress} style={{ position: 'relative' }}>
           {isVid ? (
-            <View style={styles.mediaWrap} pointerEvents="none">
+            <View
+              style={[
+                styles.mediaWrap,
+                { backgroundColor: theme.mode === 'dark' ? '#000000' : theme.surface2 },
+              ]}
+              pointerEvents="none"
+            >
               <VideoMemePlayer
                 uri={resolvedUrl}
                 style={{ width: '100%', height: '100%' }}

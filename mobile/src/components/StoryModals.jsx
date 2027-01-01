@@ -20,6 +20,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { Avatar } from './Avatar';
 import { CircleOutlineButton } from './BentoCards';
 import { VideoMemePlayer } from './VideoMemePlayer';
+import { uploadMediaFile } from '../api/mediaUpload';
 import { FONTS } from '../theme/fonts';
 import {
   CURRENT_USER_ID,
@@ -181,36 +182,33 @@ export function AddStoryBody({
   const [selectedFilter, setSelectedFilter] = useState('normal');
 
   const uploadAsset = async (asset) => {
-    const isVid = asset.type === 'video' || isVideoMedia(asset.uri);
+    const isVid =
+      asset.type === 'video' ||
+      String(asset.mimeType || '').toLowerCase().startsWith('video/') ||
+      isVideoMedia(asset.uri) ||
+      isVideoMedia(asset.fileName || '');
     setUploading(true);
+    setError('');
     try {
-      const formData = new FormData();
-      formData.append('file', {
-        uri: asset.uri,
-        name: asset.fileName || (isVid ? 'story.mp4' : 'story.jpg'),
-        type: asset.mimeType || (isVid ? 'video/mp4' : 'image/jpeg'),
+      const uploaded = await uploadMediaFile({
+        apiUrl,
+        authToken,
+        asset,
+        prefix: isVid ? 'story_video' : 'story_image',
+        forceVideo: isVid,
       });
-      const res = await fetch(`${apiUrl}/api/media/upload`, {
-        method: 'POST',
-        headers: authToken ? { Authorization: `Bearer ${authToken}` } : undefined,
-        body: formData,
-      });
-      if (res.ok) {
-        const uploaded = await res.json();
-        setMediaUrl(uploaded.url);
-        setPreviewUri(asset.uri);
-        setMediaType(uploaded.media_type);
-        setUploading(false);
-        setEditorOpen(true);
+      setMediaUrl(uploaded.url);
+      setPreviewUri(asset.uri);
+      setMediaType(uploaded.media_type);
+      setUploading(false);
+      setEditorOpen(true);
+      return;
+    } catch (uploadErr) {
+      setUploading(false);
+      if (isVid) {
+        setError(uploadErr?.message || 'Video upload failed. Check your connection.');
         return;
       }
-    } catch {
-      // Fallback below for offline images
-    }
-    setUploading(false);
-    if (isVid) {
-      setError('Video upload requires backend connection.');
-      return;
     }
     const dataUrl = asset.base64
       ? `data:${asset.mimeType || 'image/jpeg'};base64,${asset.base64}`
@@ -232,7 +230,6 @@ export function AddStoryBody({
       const result = await ImagePicker.launchCameraAsync({
         mediaTypes: ['images', 'videos'],
         quality: 0.8,
-        base64: true,
       });
       if (result.canceled || !result.assets?.[0]) return;
       await uploadAsset(result.assets[0]);
@@ -846,13 +843,14 @@ export function AddStoryBody({
   );
 }
 
-export function AddStoryModal({ visible, memes, apiUrl, theme, onClose, onCreateStory }) {
+export function AddStoryModal({ visible, memes, apiUrl, authToken = '', theme, onClose, onCreateStory }) {
   return (
     <Modal visible={visible} transparent animationType="slide" onRequestClose={onClose}>
       {visible && (
         <AddStoryBody
           memes={memes}
           apiUrl={apiUrl}
+          authToken={authToken}
           theme={theme}
           onClose={onClose}
           onCreateStory={onCreateStory}

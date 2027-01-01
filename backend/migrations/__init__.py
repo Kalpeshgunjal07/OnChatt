@@ -247,6 +247,13 @@ def mig_0009_media_blobs(db, using_postgres: bool) -> None:
     )
 
 
+def mig_0010_communities_columns(db, using_postgres: bool) -> None:
+    _add_column_if_missing(db, using_postgres, "communities", "banner_url", "TEXT NOT NULL DEFAULT ''")
+    _add_column_if_missing(db, using_postgres, "communities", "privacy", "TEXT NOT NULL DEFAULT 'open'")
+    _add_column_if_missing(db, using_postgres, "communities", "allow_member_posts", "INTEGER NOT NULL DEFAULT 1")
+    _add_column_if_missing(db, using_postgres, "communities", "allow_comments", "INTEGER NOT NULL DEFAULT 1")
+
+
 MIGRATIONS: List[Tuple[str, Callable]] = [
     ("0001_core_columns_and_indexes", mig_0001_core_columns_and_indexes),
     ("0002_sessions_and_security", mig_0002_sessions_and_security),
@@ -257,6 +264,7 @@ MIGRATIONS: List[Tuple[str, Callable]] = [
     ("0007_posts_v2", mig_0007_posts_v2),
     ("0008_realtime_chat_and_seen", mig_0008_realtime_chat_and_seen),
     ("0009_media_blobs", mig_0009_media_blobs),
+    ("0010_communities_columns", mig_0010_communities_columns),
 ]
 
 

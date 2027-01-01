@@ -260,7 +260,12 @@ export function ProfileScreen({
         {profileSection === 'Community' && primaryCommunity ? (
           <View style={{ paddingBottom: 24 }}>
             <View style={styles.heroCard}>
-              <View style={[styles.coverBanner, { backgroundColor: '#000000' }]}>
+              <View
+                style={[
+                  styles.coverBanner,
+                  { backgroundColor: theme.mode === 'dark' ? '#000000' : theme.surface2 },
+                ]}
+              >
                 {Boolean(primaryCommunity.banner_url) && (
                   <Image
                     key={resolveMediaUrl(primaryCommunity.banner_url, apiUrl)}
@@ -392,7 +397,7 @@ export function ProfileScreen({
                 <View style={styles.bentoStats}>
                   <View style={styles.bentoTile}>
                     <Text style={[styles.statVal, { color: theme.ink }]}>
-                      {String(communityPosts.length || primaryCommunity.posts_count || 0)}
+                      {String(primaryCommunity.posts_count ?? communityPosts.length ?? 0)}
                     </Text>
                     <Text style={{ fontSize: 11.5, fontFamily: FONTS.medium, color: theme.muted }}>
                       Posts
@@ -400,7 +405,7 @@ export function ProfileScreen({
                   </View>
                   <View style={styles.bentoTile}>
                     <Text style={[styles.statVal, { color: theme.ink }]}>
-                      {String(primaryCommunity.members_count || 1)}
+                      {String(primaryCommunity.members_count ?? 0)}
                     </Text>
                     <Text style={{ fontSize: 11.5, fontFamily: FONTS.medium, color: theme.muted }}>
                       Members
@@ -931,6 +936,11 @@ export function ProfileScreen({
             theme={theme}
             apiUrl={apiUrl}
             entityType="post"
+            isOwner={Boolean(
+              menuPost &&
+                String(menuPost.author_id || '').toLowerCase() ===
+                  String(currentUserId || '').toLowerCase()
+            )}
             onClose={() => setMenuPost(null)}
             onViewProfile={() => {
               const target = menuPost;

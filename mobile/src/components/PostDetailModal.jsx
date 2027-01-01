@@ -202,7 +202,12 @@ export function PostDetailModal({
 
           {(() => {
             const creator = resolveCreatorUser(post, contacts);
-            const creatorMeta = getRelationshipMeta(creator, followingIds, followerIds);
+            const creatorMeta = getRelationshipMeta(
+              creator,
+              followingIds,
+              followerIds,
+              currentUserId
+            );
             const myId = String(currentUserId || CURRENT_USER_ID || '').toLowerCase();
             const isSelfPost =
               Boolean(myId) &&
@@ -223,7 +228,7 @@ export function PostDetailModal({
                       avatar: (post.name || profileName || 'U')[0],
                       avatar_url:
                         creator?.avatar_url ||
-                        (post.author_id === CURRENT_USER_ID ? profileAvatarUrl : ''),
+                        (isSelfPost ? profileAvatarUrl : ''),
                       color: creator?.color || '#1D9BF0',
                     }}
                     size={36}

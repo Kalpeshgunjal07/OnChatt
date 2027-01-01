@@ -354,7 +354,12 @@ function UserProfileBody({
         {profileSection === 'Community' && userCommunity ? (
           <View style={{ paddingBottom: 24 }}>
             <View style={styles.heroCard}>
-              <View style={[styles.coverBanner, { backgroundColor: '#000000' }]}>
+              <View
+                style={[
+                  styles.coverBanner,
+                  { backgroundColor: theme.mode === 'dark' ? '#000000' : theme.surface2 },
+                ]}
+              >
                 {Boolean(userCommunity.banner_url) && (
                   <Image
                     key={resolveMediaUrl(userCommunity.banner_url, apiUrl)}
@@ -460,7 +465,7 @@ function UserProfileBody({
                 <View style={styles.bentoStats}>
                   <View style={styles.bentoTile}>
                     <Text style={[styles.statVal, { color: theme.ink }]}>
-                      {String(communityPosts.length || userCommunity.posts_count || 0)}
+                      {String(userCommunity.posts_count ?? communityPosts.length ?? 0)}
                     </Text>
                     <Text style={{ fontSize: 11.5, fontFamily: FONTS.medium, color: theme.muted }}>
                       Posts
@@ -468,7 +473,7 @@ function UserProfileBody({
                   </View>
                   <View style={styles.bentoTile}>
                     <Text style={[styles.statVal, { color: theme.ink }]}>
-                      {String(userCommunity.members_count || 1)}
+                      {String(userCommunity.members_count ?? 0)}
                     </Text>
                     <Text style={{ fontSize: 11.5, fontFamily: FONTS.medium, color: theme.muted }}>
                       Members
@@ -708,7 +713,11 @@ function UserProfileBody({
 
             <View style={styles.bentoStats}>
               {[
-                { label: 'Posts', val: String(ownPosts.length), onPress: () => setProfileTab('Posts') },
+                {
+                  label: 'Posts',
+                  val: String(displayUser.posts_count ?? ownPosts.length),
+                  onPress: () => setProfileTab('Posts'),
+                },
                 {
                   label: 'Following',
                   val: String(displayUser.following_count ?? 0),

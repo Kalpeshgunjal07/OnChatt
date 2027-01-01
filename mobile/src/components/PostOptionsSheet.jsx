@@ -13,6 +13,7 @@ export function PostOptionsSheet({
   onViewProfile,
   onReported,
   entityType = 'post',
+  isOwner = false,
   extraOwnerActions = null,
 }) {
   if (!visible || !post) return null;
@@ -54,20 +55,22 @@ export function PostOptionsSheet({
         >
           <View style={[styles.handle, { backgroundColor: theme.line }]} />
 
-          <Pressable
-            onPress={() => {
-              onClose?.();
-              onViewProfile?.(post);
-            }}
-            style={styles.row}
-          >
-            <Ionicons name="person-circle-outline" size={22} color={theme.ink} />
-            <Text style={[styles.rowText, { color: theme.ink }]}>View Profile</Text>
-          </Pressable>
+          {!isOwner && (
+            <Pressable
+              onPress={() => {
+                onClose?.();
+                onViewProfile?.(post);
+              }}
+              style={styles.row}
+            >
+              <Ionicons name="person-circle-outline" size={22} color={theme.ink} />
+              <Text style={[styles.rowText, { color: theme.ink }]}>View Profile</Text>
+            </Pressable>
+          )}
 
           {extraOwnerActions}
 
-          {!extraOwnerActions && (
+          {!isOwner && !extraOwnerActions && (
             <Pressable onPress={handleReport} style={styles.row}>
               <Ionicons name="flag-outline" size={21} color="#EF4444" />
               <Text style={[styles.rowText, { color: '#EF4444' }]}>

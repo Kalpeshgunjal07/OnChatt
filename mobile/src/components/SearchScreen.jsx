@@ -113,12 +113,12 @@ export function SearchScreen({
                 style={[
                   styles.tabPill,
                   {
-                    backgroundColor: active ? theme.ink : theme.surface2,
+                    backgroundColor: 'transparent',
                     borderColor: active ? theme.ink : theme.line,
                   },
                 ]}
               >
-                <Text style={{ color: active ? theme.canvas : theme.muted, fontSize: 12.5, fontFamily: FONTS.semibold }}>
+                <Text style={{ color: active ? theme.ink : theme.muted, fontSize: 12.5, fontFamily: FONTS.semibold }}>
                   {tItem.label}
                 </Text>
               </Pressable>

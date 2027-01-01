@@ -31,7 +31,7 @@ import {
   normalizeApiUrl,
   toWsUrl,
 } from './src/data/seedData';
-import { mergePersonalPosts, resolveProfileTarget } from './src/data/followUtils';
+import { getChatConnectionMeta, mergePersonalPosts, resolveProfileTarget } from './src/data/followUtils';
 import { useSwipeBack } from './src/hooks/useSwipeBack';
 import { ToastBanner } from './src/components/ToastBanner';
 import { CircleOutlineButton } from './src/components/BentoCards';
@@ -674,12 +674,18 @@ function OnChattMobileApp() {
         if (!active || !Array.isArray(rows)) return;
         setBackendOnline(true);
         if (rows.length > 0) {
-          const peer = contactsRef.current.find((c) => c.id === activeContactId);
+          const isSelfChat =
+            String(activeContactId).trim().toLowerCase() ===
+            String(currentUserId || '').trim().toLowerCase();
+          const peer = !isSelfChat
+            ? contactsRef.current.find((c) => c.id === activeContactId)
+            : null;
           const mySecret = e2eeKeyPairRef.current?.secretKey;
           const decryptedRows = rows.map((row) => ({
             ...row,
+            seen: isSelfChat ? true : Boolean(row.seen),
             text:
-              row.text && peer?.public_key && mySecret
+              !isSelfChat && row.text && peer?.public_key && mySecret
                 ? decryptMessageText(row.text, peer.public_key, mySecret)
                 : row.text,
           }));
@@ -847,8 +853,95 @@ function OnChattMobileApp() {
             }));
             return;
           }
+          if (payload.type === 'counts_update' && Array.isArray(payload.users)) {
+            const byId = new Map(
+              payload.users
+                .filter((u) => u && u.user_id)
+                .map((u) => [String(u.user_id).toLowerCase(), u])
+            );
+            if (byId.size > 0) {
+              setContacts((prev) =>
+                prev.map((c) => {
+                  const stats = byId.get(String(c.id || '').toLowerCase());
+                  if (!stats) return c;
+                  return {
+                    ...c,
+                    ...(typeof stats.followers_count === 'number'
+                      ? { followers_count: stats.followers_count }
+                      : {}),
+                    ...(typeof stats.following_count === 'number'
+                      ? { following_count: stats.following_count }
+                      : {}),
+                    ...(typeof stats.posts_count === 'number'
+                      ? { posts_count: stats.posts_count }
+                      : {}),
+                  };
+                })
+              );
+            }
+            return;
+          }
+          if (payload.type === 'user_created' && payload.user?.id) {
+            setContacts((prev) =>
+              prev.some(
+                (c) =>
+                  String(c.id || '').toLowerCase() ===
+                  String(payload.user.id).toLowerCase()
+              )
+                ? prev
+                : [...prev, payload.user]
+            );
+            return;
+          }
+          if (payload.type === 'profile_updated' && payload.user?.id) {
+            const u = payload.user;
+            const uidLow = String(u.id).toLowerCase();
+            setContacts((prev) =>
+              prev.map((c) =>
+                String(c.id || '').toLowerCase() === uidLow
+                  ? {
+                      ...c,
+                      ...(u.name ? { name: u.name } : {}),
+                      ...(u.handle ? { handle: u.handle } : {}),
+                      ...(u.bio !== undefined ? { bio: u.bio } : {}),
+                      ...(u.avatar_url !== undefined ? { avatar_url: u.avatar_url } : {}),
+                      ...(u.banner_url !== undefined ? { banner_url: u.banner_url } : {}),
+                      ...(u.color ? { color: u.color } : {}),
+                    }
+                  : c
+              )
+            );
+            const patchAuthor = (list) =>
+              list.map((p) =>
+                String(p.author_id || '').toLowerCase() === uidLow
+                  ? {
+                      ...p,
+                      ...(u.name ? { name: u.name } : {}),
+                      ...(u.handle ? { handle: u.handle } : {}),
+                      ...(u.avatar_url !== undefined ? { avatar_url: u.avatar_url } : {}),
+                    }
+                  : p
+              );
+            setFeed(patchAuthor);
+            setPersonalFeed(patchAuthor);
+            if (uidLow === String(currentUserId || '').toLowerCase()) {
+              setProfile((prev) => ({
+                ...prev,
+                ...(u.name ? { name: u.name } : {}),
+                ...(u.handle ? { handle: u.handle } : {}),
+                ...(u.bio !== undefined ? { bio: u.bio } : {}),
+                ...(u.avatar_url !== undefined ? { avatar_url: u.avatar_url } : {}),
+                ...(u.banner_url !== undefined ? { banner_url: u.banner_url } : {}),
+                ...(u.color ? { color: u.color } : {}),
+              }));
+            }
+            return;
+          }
           if (payload.type === 'follow_update') {
-            if (payload.follower_id === currentUserId) {
+            const meLow = String(currentUserId || '').toLowerCase();
+            const followerLow = String(payload.follower_id || '').toLowerCase();
+            const targetLow = String(payload.target_id || '').toLowerCase();
+            if (followerLow === meLow) {
               setFollowingIds((prev) => {
                 const next = new Set(prev);
                 if (payload.is_following) {
@@ -862,7 +955,7 @@ function OnChattMobileApp() {
                 ).catch(() => {});
                 return next;
               });
-            } else if (payload.target_id === currentUserId) {
+            } else if (targetLow === meLow) {
               setFollowerIds((prev) => {
                 const next = new Set(prev);
                 if (payload.is_following) {
@@ -876,28 +969,38 @@ function OnChattMobileApp() {
 
             setContacts((prev) =>
               prev.map((c) => {
-                if (c.id === payload.target_id) {
+                const cidLow = String(c.id || '').toLowerCase();
+                if (cidLow === targetLow) {
                   return {
                     ...c,
                     followers_count: Number(payload.followers_count ?? c.followers_count ?? 0),
+                    ...(typeof payload.target_following_count === 'number'
+                      ? { following_count: payload.target_following_count }
+                      : {}),
                     is_following:
-                      payload.follower_id === currentUserId
+                      followerLow === meLow
                         ? Boolean(payload.is_following)
                         : c.is_following,
                     follows_viewer:
-                      payload.follower_id === currentUserId &&
+                      followerLow === meLow &&
                       typeof payload.follows_viewer === 'boolean'
                         ? payload.follows_viewer
                         : c.follows_viewer,
                   };
                 }
-                if (
-                  payload.target_id === currentUserId &&
-                  c.id === payload.follower_id
-                ) {
+                if (cidLow === followerLow) {
                   return {
                     ...c,
-                    follows_viewer: Boolean(payload.is_following),
+                    ...(typeof payload.following_count === 'number'
+                      ? { following_count: payload.following_count }
+                      : {}),
+                    ...(typeof payload.follower_followers_count === 'number'
+                      ? { followers_count: payload.follower_followers_count }
+                      : {}),
+                    follows_viewer:
+                      targetLow === meLow
+                        ? Boolean(payload.is_following)
+                        : c.follows_viewer,
                   };
                 }
                 return c;
@@ -937,6 +1040,71 @@ function OnChattMobileApp() {
               if (curr.some((p) => p.id === payload.post.id)) return prev;
               return { ...prev, [cid]: [payload.post, ...curr] };
             });
+            setCommunities((prev) =>
+              prev.map((c) =>
+                c.id === cid
+                  ? {
+                      ...c,
+                      posts_count:
+                        typeof payload.posts_count === 'number'
+                          ? payload.posts_count
+                          : (c.posts_count || 0) + 1,
+                    }
+                  : c
+              )
+            );
+            return;
+          }
+          if (payload.type === 'community_post_like' && payload.post_id != null) {
+            const cid = payload.community_id;
+            setCommunityPostsById((prev) => {
+              if (!cid || !prev[cid]) return prev;
+              return {
+                ...prev,
+                [cid]: prev[cid].map((p) =>
+                  String(p.id) === String(payload.post_id)
+                    ? { ...p, likes: Number(payload.likes ?? p.likes ?? 0) }
+                    : p
+                ),
+              };
+            });
+            return;
+          }
+          if (payload.type === 'community_post_updated' && payload.post) {
+            const cid = payload.post.community_id;
+            setCommunityPostsById((prev) => {
+              if (!cid || !prev[cid]) return prev;
+              return {
+                ...prev,
+                [cid]: prev[cid].map((p) =>
+                  String(p.id) === String(payload.post.id) ? { ...p, ...payload.post } : p
+                ),
+              };
+            });
+            return;
+          }
+          if (payload.type === 'community_post_deleted' && payload.post_id != null) {
+            const cid = payload.community_id;
+            setCommunityPostsById((prev) => {
+              if (!cid || !prev[cid]) return prev;
+              return {
+                ...prev,
+                [cid]: prev[cid].filter((p) => String(p.id) !== String(payload.post_id)),
+              };
+            });
+            setCommunities((prev) =>
+              prev.map((c) =>
+                c.id === cid
+                  ? {
+                      ...c,
+                      posts_count:
+                        typeof payload.posts_count === 'number'
+                          ? payload.posts_count
+                          : Math.max(0, (c.posts_count || 0) - 1),
+                    }
+                  : c
+              )
+            );
             return;
           }
           if (payload.type === 'message_react') {
@@ -966,6 +1134,32 @@ function OnChattMobileApp() {
             );
             return;
           }
+          if (payload.type === 'story_view' && payload.story_id != null) {
+            setStories((prev) =>
+              prev.map((s) => {
+                if (String(s.id) !== String(payload.story_id)) return s;
+                const existingViewers = Array.isArray(s.viewers) ? s.viewers : [];
+                const nextViewers =
+                  payload.viewer &&
+                  !existingViewers.some(
+                    (v) =>
+                      String(v.id || '').toLowerCase() ===
+                      String(payload.viewer.id || '').toLowerCase()
+                  )
+                    ? [payload.viewer, ...existingViewers]
+                    : existingViewers;
+                return {
+                  ...s,
+                  views_count:
+                    typeof payload.views_count === 'number'
+                      ? payload.views_count
+                      : nextViewers.length,
+                  viewers: nextViewers,
+                };
+              })
+            );
+            return;
+          }
           if (payload.type === 'story_deleted' && payload.story_id != null) {
             setStories((prev) => prev.filter((s) => s.id !== payload.story_id));
             return;
@@ -991,19 +1185,33 @@ function OnChattMobileApp() {
           }
           if (payload.type === 'feed_post_updated' && payload.post) {
             const u = payload.post;
-            const applyPatch = (list) =>
-              list.map((p) =>
-                p.id === u.id
-                  ? { ...p, caption: u.caption, ...(u.category ? { category: u.category } : {}) }
-                  : p
-              );
-            setFeed(applyPatch);
-            setPersonalFeed(applyPatch);
-            setOpenedPost((prev) =>
-              prev && prev.id === u.id
-                ? { ...prev, caption: u.caption, ...(u.category ? { category: u.category } : {}) }
-                : prev
+            if (u.archived_at || u.deleted_at) {
+              setFeed((prev) => prev.filter((p) => p.id !== u.id));
+              setPersonalFeed((prev) => prev.filter((p) => p.id !== u.id));
+              setOpenedPost((prev) => (prev && prev.id === u.id ? null : prev));
+              return;
+            }
+            const applyPatch = (list) => {
+              const exists = list.some((p) => p.id === u.id);
+              if (!exists) return list;
+              return list.map((p) => (p.id === u.id ? { ...p, ...u, isBackend: true } : p));
+            };
+            setFeed((prev) =>
+              prev.some((p) => p.id === u.id)
+                ? applyPatch(prev)
+                : [{ ...u, isBackend: true, sampleComments: u.sampleComments || [] }, ...prev]
             );
+            setPersonalFeed((prev) => {
+              if (prev.some((p) => p.id === u.id)) return applyPatch(prev);
+              if (
+                String(u.author_id || '').toLowerCase() ===
+                String(currentUserId || '').toLowerCase()
+              ) {
+                return [{ ...u, isBackend: true, sampleComments: u.sampleComments || [] }, ...prev];
+              }
+              return prev;
+            });
+            setOpenedPost((prev) => (prev && prev.id === u.id ? { ...prev, ...u } : prev));
             return;
           }
           if (payload.type === 'feed_post_deleted' && payload.post_id != null) {
@@ -1023,6 +1231,42 @@ function OnChattMobileApp() {
               );
             setFeed(patchLikes);
             setPersonalFeed(patchLikes);
+            setOpenedPost((prev) =>
+              prev && prev.id === payload.post_id && typeof payload.likes === 'number'
+                ? { ...prev, likes: adjustedBase }
+                : prev
+            );
+            return;
+          }
+          if (payload.type === 'comment_like' && payload.comment_id != null) {
+            const patchCommentLikes = (list) =>
+              list.map((p) => {
+                if (payload.post_id != null && p.id !== payload.post_id) return p;
+                const sample = Array.isArray(p.sampleComments) ? p.sampleComments : [];
+                if (!sample.some((c) => String(c.id) === String(payload.comment_id))) return p;
+                return {
+                  ...p,
+                  sampleComments: sample.map((c) =>
+                    String(c.id) === String(payload.comment_id)
+                      ? { ...c, likes: Number(payload.likes ?? c.likes ?? 0) }
+                      : c
+                  ),
+                };
+              });
+            setFeed(patchCommentLikes);
+            setPersonalFeed(patchCommentLikes);
+            setLocalCommentsByPost((prev) => {
+              const targetKey = payload.post_id;
+              if (targetKey == null || !prev[targetKey]) return prev;
+              return {
+                ...prev,
+                [targetKey]: prev[targetKey].map((c) =>
+                  String(c.id) === String(payload.comment_id)
+                    ? { ...c, likes: Number(payload.likes ?? c.likes ?? 0) }
+                    : c
+                ),
+              };
+            });
             return;
           }
           if (payload.type === 'feed_comment' && payload.post_id != null && payload.comment) {
@@ -1031,16 +1275,16 @@ function OnChattMobileApp() {
               list.map((p) => {
                 if (p.id !== payload.post_id) return p;
                 const existing = Array.isArray(p.sampleComments) ? p.sampleComments : [];
-                if (existing.some((c) => String(c.id) === String(incomingComment.id))) {
-                  return p;
-                }
+                const already = existing.some((c) => String(c.id) === String(incomingComment.id));
                 return {
                   ...p,
                   comments:
                     typeof incomingComment.comments_count === 'number'
                       ? incomingComment.comments_count
-                      : (p.comments || 0) + 1,
-                  sampleComments: [incomingComment, ...existing],
+                      : already
+                        ? p.comments || 0
+                        : (p.comments || 0) + 1,
+                  sampleComments: already ? existing : [incomingComment, ...existing],
                 };
               });
             setFeed(patchComments);
@@ -1060,17 +1304,29 @@ function OnChattMobileApp() {
             return;
           }
           if (payload.type !== 'message') return;
+          const meLow = String(currentUserId || '').trim().toLowerCase();
           const rawConv = String(payload.conversation_id || '');
-          const peerKey = rawConv.includes(':')
-            ? rawConv.split(':').find((p) => p && p !== currentUserId) || rawConv
-            : rawConv;
-          const peer = contactsRef.current.find((c) => c.id === peerKey);
+          const parts = rawConv.split(':').map((p) => p.trim()).filter(Boolean);
+          const isSelfChat =
+            parts.length === 2 &&
+            parts[0].toLowerCase() === meLow &&
+            parts[1].toLowerCase() === meLow;
+          const peerKey = isSelfChat
+            ? currentUserId
+            : parts.length === 2
+              ? parts.find((p) => p.toLowerCase() !== meLow) || rawConv
+              : rawConv;
+          const peer = !isSelfChat
+            ? contactsRef.current.find((c) => String(c.id).toLowerCase() === String(peerKey).toLowerCase())
+            : null;
           const mySecret = e2eeKeyPairRef.current?.secretKey;
+          const isFromMe =
+            String(payload.sender_id || '').trim().toLowerCase() === meLow;
           const formatted = {
             id: payload.id,
-            from: payload.sender_id === currentUserId ? 'me' : 'them',
+            from: isFromMe ? 'me' : 'them',
             text:
-              payload.text && peer?.public_key && mySecret
+              !isSelfChat && payload.text && peer?.public_key && mySecret
                 ? decryptMessageText(payload.text, peer.public_key, mySecret)
                 : payload.text,
             meme: payload.meme,
@@ -1078,19 +1334,24 @@ function OnChattMobileApp() {
             reply_to_text: payload.reply_to_text,
             reply_to_sender: payload.reply_to_sender,
             reaction: payload.reaction ?? null,
-            seen: Boolean(payload.seen),
+            seen: isSelfChat ? true : Boolean(payload.seen),
             time: payload.time || 'Now',
             created_at: payload.created_at || new Date().toISOString(),
           };
-          if (payload.sender_id !== currentUserId) {
-            if (inChatRoomRef.current && activeContactIdRef.current === peerKey) {
+          if (!isFromMe && !isSelfChat && String(peerKey).toLowerCase() !== meLow) {
+            if (
+              inChatRoomRef.current &&
+              String(activeContactIdRef.current || '').toLowerCase() === String(peerKey).toLowerCase()
+            ) {
               authFetch(`${apiUrl}/api/messages/seen`, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ peer_id: peerKey }),
               }).catch(() => {});
             } else {
-              const senderPeer = contactsRef.current.find((c) => c.id === peerKey);
+              const senderPeer = contactsRef.current.find(
+                (c) => String(c.id).toLowerCase() === String(peerKey).toLowerCase()
+              );
               if (senderPeer) {
                 const previewMsg =
                   formatted.text && !String(formatted.text).startsWith('e2ee:v1:')
@@ -1103,7 +1364,9 @@ function OnChattMobileApp() {
                 showMessageAlert(senderPeer, previewMsg);
                 setContacts((prev) =>
                   prev.map((c) =>
-                    c.id === peerKey ? { ...c, unread: (c.unread || 0) + 1 } : c
+                    String(c.id).toLowerCase() === String(peerKey).toLowerCase()
+                      ? { ...c, unread: (c.unread || 0) + 1 }
+                      : c
                   )
                 );
               } else {
@@ -1332,18 +1595,53 @@ function OnChattMobileApp() {
     screenWidth,
   ]);
 
-  const activeContact = useMemo(
+  const isActiveSavedMessages = useMemo(
     () =>
-      contacts.find((c) => c.id === activeContactId) ||
-      contacts[0] || { id: '', name: '', handle: '', status: '' },
-    [contacts, activeContactId]
+      Boolean(
+        activeContactId &&
+          currentUserId &&
+          String(activeContactId).trim().toLowerCase() ===
+            String(currentUserId).trim().toLowerCase()
+      ),
+    [activeContactId, currentUserId]
   );
+
+  const activeContact = useMemo(() => {
+    if (isActiveSavedMessages) {
+      return {
+        id: currentUserId,
+        name: 'Saved Messages',
+        handle: profile.handle || '',
+        status: '',
+        avatar: profile.avatar || 'ME',
+        avatar_url: profile.avatar_url || '',
+        color: profile.color || '#1D9BF0',
+        isSavedMessages: true,
+      };
+    }
+    return (
+      contacts.find((c) => c.id === activeContactId) || {
+        id: '',
+        name: '',
+        handle: '',
+        status: '',
+      }
+    );
+  }, [contacts, activeContactId, isActiveSavedMessages, currentUserId, profile]);
 
   const activeMessages = activeContact.id ? conversationsMap[activeContact.id] || [] : [];
 
   const unreadChatsCount = useMemo(
-    () => contacts.reduce((sum, c) => sum + (c.unread || 0), 0),
-    [contacts]
+    () =>
+      contacts.reduce((sum, c) => {
+        if (
+          !getChatConnectionMeta(c, followingIds, followerIds, currentUserId).isConnected
+        ) {
+          return sum;
+        }
+        return sum + (c.unread || 0);
+      }, 0),
+    [contacts, followingIds, followerIds, currentUserId]
   );
 
   const unreadNotificationsCount = useMemo(
@@ -1370,8 +1668,42 @@ function OnChattMobileApp() {
     [contacts, currentUserId, profile]
   );
 
+  const openSavedMessages = useCallback(() => {
+    if (!currentUserId) return;
+    const hadOverlay = Boolean(viewedUser || openedPost || detailsVisible || newChatVisible);
+    setViewedUser(null);
+    setOpenedPost(null);
+    setDetailsVisible(false);
+    setNewChatVisible(false);
+    setActiveContactId(currentUserId);
+    setActiveTab('Chats');
+    setChatSearchOpen(false);
+    if (hadOverlay) {
+      setTimeout(() => setInChatRoom(true), 70);
+    } else {
+      setInChatRoom(true);
+    }
+  }, [currentUserId, detailsVisible, newChatVisible, openedPost, viewedUser]);
+
   const openChatWithContact = useCallback((person) => {
     if (!person?.id) return;
+    const conn = getChatConnectionMeta(person, followingIds, followerIds, currentUserId);
+    if (conn.isSelf) {
+      openSavedMessages();
+      return;
+    }
+    if (!conn.isConnected) {
+      const known = contactsRef.current.find(
+        (c) => String(c.id).toLowerCase() === String(person.id).toLowerCase()
+      );
+      const knownConn = known
+        ? getChatConnectionMeta(known, followingIds, followerIds, currentUserId)
+        : conn;
+      if (!knownConn.isConnected) {
+        showToast('You can only chat with your followers or people you follow.', 'error');
+        return;
+      }
+    }
     const hadOverlay = Boolean(viewedUser || openedPost || detailsVisible || newChatVisible);
     setViewedUser(null);
     setOpenedPost(null);
@@ -1403,25 +1735,60 @@ function OnChattMobileApp() {
         body: JSON.stringify({ peer_id: person.id }),
       }).catch(() => {});
     }
-  }, [apiUrl, authFetch, authToken, detailsVisible, newChatVisible, openedPost, viewedUser]);
+  }, [
+    apiUrl,
+    authFetch,
+    authToken,
+    currentUserId,
+    detailsVisible,
+    followerIds,
+    followingIds,
+    newChatVisible,
+    openSavedMessages,
+    openedPost,
+    showToast,
+    viewedUser,
+  ]);
 
   const persistMessageToBackend = useCallback(
     (peerId, tempId, bodyPayload) => {
-      const targetKey = peerId.includes(':')
-        ? peerId.split(':').find((p) => p && p !== currentUserId) || peerId
-        : peerId;
-      const peerConversationId = peerId.includes(':')
-        ? peerId
-        : [currentUserId, peerId].sort().join(':');
-      const recipient = contactsRef.current.find((c) => c.id === targetKey);
+      const meLow = String(currentUserId || '').trim().toLowerCase();
+      const parts = peerId.includes(':')
+        ? peerId.split(':').map((p) => p.trim()).filter(Boolean)
+        : [];
+      const isSelfChat = parts.length === 2
+        ? parts[0].toLowerCase() === meLow && parts[1].toLowerCase() === meLow
+        : String(peerId).trim().toLowerCase() === meLow;
+      const targetKey = isSelfChat
+        ? currentUserId
+        : parts.length === 2
+          ? parts.find((p) => p.toLowerCase() !== meLow) || peerId
+          : peerId;
+      const peerConversationId = isSelfChat
+        ? `${currentUserId}:${currentUserId}`
+        : peerId.includes(':')
+          ? peerId
+          : [currentUserId, peerId].sort().join(':');
+      const recipient = !isSelfChat
+        ? contactsRef.current.find((c) => String(c.id).toLowerCase() === String(targetKey).toLowerCase())
+        : null;
       const encryptedText =
-        bodyPayload.text && recipient?.public_key && e2eeKeyPairRef.current?.secretKey
+        !isSelfChat && bodyPayload.text && recipient?.public_key && e2eeKeyPairRef.current?.secretKey
           ? encryptMessageText(
               bodyPayload.text,
               recipient.public_key,
               e2eeKeyPairRef.current.secretKey
             )
           : bodyPayload.text;
+      const rollbackOptimistic = (msgText) => {
+        setConversationsMap((prev) => ({
+          ...prev,
+          [targetKey]: (prev[targetKey] || []).filter(
+            (m) => m.id !== tempId && m.localKey !== tempId
+          ),
+        }));
+        if (msgText) showToast(msgText, 'error');
+      };
       authFetch(`${apiUrl}/api/messages`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -1433,7 +1800,20 @@ function OnChattMobileApp() {
           text: encryptedText,
         }),
       })
-        .then((r) => (r.ok ? r.json() : null))
+        .then(async (r) => {
+          if (!r.ok) {
+            let detail = 'Could not send message';
+            try {
+              const errData = await r.json();
+              if (errData?.detail) detail = String(errData.detail);
+            } catch {
+              // ignore non-json error body
+            }
+            rollbackOptimistic(detail);
+            return null;
+          }
+          return r.json();
+        })
         .then((saved) => {
           if (!saved || !saved.id) return;
           setConversationsMap((prev) => {
@@ -1456,6 +1836,7 @@ function OnChattMobileApp() {
                         reply_to_text: saved.reply_to_text ?? m.reply_to_text,
                         reply_to_sender: saved.reply_to_sender ?? m.reply_to_sender,
                         reaction: saved.reaction ?? m.reaction ?? null,
+                        seen: isSelfChat ? true : Boolean(saved.seen ?? m.seen),
                         time: saved.time || m.time,
                         created_at: saved.created_at || m.created_at || new Date().toISOString(),
                       }
@@ -1464,9 +1845,11 @@ function OnChattMobileApp() {
             return { ...prev, [targetKey]: updated };
           });
         })
-        .catch(() => {});
+        .catch(() => {
+          rollbackOptimistic('Failed to send message. Check your connection.');
+        });
     },
-    [apiUrl, authFetch, currentUserId]
+    [apiUrl, authFetch, currentUserId, showToast]
   );
 
   const sendMessage = (overrideText, replyContext = null, targetContactId = activeContact.id) => {
@@ -1832,7 +2215,36 @@ function OnChattMobileApp() {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ liked: willLike }),
-      }).catch(() => {});
+      })
+        .then(async (res) => {
+          if (!res.ok) {
+            setLiked((prev) => {
+              const next = new Set(prev);
+              if (alreadyLiked) next.add(id);
+              else next.delete(id);
+              return next;
+            });
+            showToast('Could not update like.');
+            return;
+          }
+          const data = await res.json().catch(() => null);
+          if (data && typeof data.likes === 'number') {
+            const adjustedBase = Math.max(0, data.likes - (willLike ? 1 : 0));
+            const patchLikes = (list) =>
+              list.map((p) => (p.id === id ? { ...p, likes: adjustedBase } : p));
+            setFeed(patchLikes);
+            setPersonalFeed(patchLikes);
+          }
+        })
+        .catch(() => {
+          setLiked((prev) => {
+            const next = new Set(prev);
+            if (alreadyLiked) next.add(id);
+            else next.delete(id);
+            return next;
+          });
+          showToast('Could not update like.');
+        });
     }
   };
 
@@ -2444,26 +2856,13 @@ function OnChattMobileApp() {
           showToast(`Launched ${created.name}!`);
           return created;
         }
+        const errData = await res.json().catch(() => null);
+        showToast(errData?.detail || 'Could not create community.');
+        return null;
       } catch {
-        // Offline fallback below
+        showToast('Network error — could not create community.');
+        return null;
       }
-      const fallback = {
-        id: `club-${Date.now()}`,
-        name,
-        category,
-        description,
-        banner_color: bannerColor,
-        host_id: currentUserId,
-        host_name: profile.name || 'Kalpesh Singh',
-        host_role: profile.role || 'Creator',
-        members_count: 1,
-        posts_count: 0,
-        is_joined: true,
-      };
-      setCommunities((prev) => [fallback, ...prev]);
-      setCommunityPostsById((prev) => ({ ...prev, [fallback.id]: [] }));
-      showToast(`Launched ${fallback.name}!`);
-      return fallback;
     },
     [apiUrl, authFetch, currentUserId, profile.name, profile.role, showToast]
   );
@@ -2540,42 +2939,26 @@ function OnChattMobileApp() {
           setCommunities((prev) =>
             prev.map((c) =>
               c.id === communityId
-                ? { ...c, posts_count: (c.posts_count || 0) + 1 }
+                ? {
+                    ...c,
+                    posts_count:
+                      typeof created.posts_count === 'number'
+                        ? created.posts_count
+                        : (c.posts_count || 0) + 1,
+                  }
                 : c
             )
           );
           showToast('Posted to club!');
           return created;
         }
+        const errData = await res.json().catch(() => null);
+        showToast(errData?.detail || 'Could not publish club post.');
+        return null;
       } catch {
-        // Offline fallback below
+        showToast('Network error — could not publish club post.');
+        return null;
       }
-      const fallbackPost = {
-        id: Date.now(),
-        community_id: communityId,
-        author_id: currentUserId,
-        author_name: profile.name || 'Kalpesh Singh',
-        author_handle: profile.handle || '@kalpesh',
-        author_role: profile.role || 'Creator',
-        kind,
-        text,
-        meme: mediaUrl,
-        media_url: mediaUrl,
-        media_type: mediaType,
-        likes: 0,
-        time: 'Just now',
-      };
-      setCommunityPostsById((prev) => ({
-        ...prev,
-        [communityId]: [fallbackPost, ...(prev[communityId] || [])],
-      }));
-      setCommunities((prev) =>
-        prev.map((c) =>
-          c.id === communityId ? { ...c, posts_count: (c.posts_count || 0) + 1 } : c
-        )
-      );
-      showToast('Posted to club!');
-      return fallbackPost;
     },
     [apiUrl, authFetch, currentUserId, profile.handle, profile.name, profile.role, showToast]
   );
@@ -2628,29 +3011,13 @@ function OnChattMobileApp() {
           showToast('Story added!');
           return created;
         }
+        const errData = await res.json().catch(() => null);
+        showToast(errData?.detail || 'Could not publish story.');
+        return null;
       } catch {
-        // Offline demo fallback below
+        showToast('Network error — could not publish story.');
+        return null;
       }
-
-      const fallbackStory = {
-        id: `local-story-${Date.now()}`,
-        author_id: currentUserId,
-        author_name: profile.name || 'Kalpesh Singh',
-        author_handle: profile.handle || '@kalpesh',
-        author_avatar: profile.avatar || 'KS',
-        author_color: profile.color || '#6258e8',
-        caption,
-        media: mediaUrl,
-        media_url: mediaUrl,
-        media_type: mediaType,
-        bg_color: bgColor,
-        time: 'Just now',
-        viewed_by_me: true,
-        views_count: 0,
-      };
-      setStories((prev) => [fallbackStory, ...prev]);
-      showToast('Story added!');
-      return fallbackStory;
     },
     [apiUrl, authFetch, currentUserId, profile.avatar, profile.color, profile.handle, profile.name, showToast]
   );
@@ -2930,6 +3297,8 @@ function OnChattMobileApp() {
                 activeContactId={activeContact.id}
                 mutedIds={mutedIds}
                 typingByPeer={typingByPeer}
+                followingIds={followingIds}
+                followerIds={followerIds}
                 profile={profile}
                 currentUserId={currentUserId}
                 stories={stories}
@@ -2939,6 +3308,7 @@ function OnChattMobileApp() {
                 onRefresh={handleRefreshChats}
                 onSelectContact={openChatWithContact}
                 onOpenNewChat={() => setNewChatVisible(true)}
+                onOpenSavedMessages={openSavedMessages}
                 onOpenNotifications={() => setNotificationsModalOpen(true)}
                 unreadNotifications={unreadNotificationsCount}
                 onOpenAddStory={() => openCameraMode('STORY')}
@@ -2964,6 +3334,7 @@ function OnChattMobileApp() {
                 memes={memePool}
                 profileName={profile.name}
                 profileAvatarUrl={profile.avatar_url}
+                currentUserId={currentUserId}
                 theme={theme}
                 apiUrl={apiUrl}
                 authToken={authToken}
@@ -2996,7 +3367,9 @@ function OnChattMobileApp() {
               <DiscoverGridScreen
                 feed={feed}
                 contacts={contacts}
+                currentUserId={currentUserId}
                 apiUrl={apiUrl}
+                authToken={authToken}
                 theme={theme}
                 refreshing={refreshingFeed}
                 onRefresh={handleRefreshFeed}
@@ -3114,7 +3487,17 @@ function OnChattMobileApp() {
             <View
               style={[
                 styles.tabBar,
-                { backgroundColor: theme.navCapsule || '#141517' },
+                {
+                  backgroundColor: theme.navCapsule || 'rgba(255,255,255,0.82)',
+                  borderWidth: 1,
+                  borderColor:
+                    theme.navBorder ||
+                    (theme.mode === 'dark'
+                      ? 'rgba(255,255,255,0.10)'
+                      : 'rgba(17,19,21,0.09)'),
+                  shadowOpacity: theme.mode === 'dark' ? 0.28 : 0.08,
+                  elevation: theme.mode === 'dark' ? 10 : 5,
+                },
               ]}
             >
               {navTabs.map((tab) => {
@@ -3151,12 +3534,15 @@ function OnChattMobileApp() {
                             borderRadius: 19,
                             overflow: 'hidden',
                             backgroundColor:
-                              theme.mode === 'dark' ? '#1D1F24' : theme.surface,
+                              theme.navActivePill ||
+                              (theme.mode === 'dark'
+                                ? 'rgba(255,255,255,0.10)'
+                                : 'rgba(17,19,21,0.07)'),
                             borderWidth: 1,
                             borderColor:
                               theme.mode === 'dark'
                                 ? 'rgba(255,255,255,0.14)'
-                                : theme.lineStrong,
+                                : 'rgba(17,19,21,0.10)',
                           }}
                         />
                       )}
@@ -3165,10 +3551,8 @@ function OnChattMobileApp() {
                         size={24}
                         color={
                           active
-                            ? theme.mode === 'dark'
-                              ? theme.navActiveInk || '#FFFFFF'
-                              : theme.ink
-                            : theme.navInactiveInk || '#9CA3AF'
+                            ? theme.navActiveInk || theme.ink
+                            : theme.navInactiveInk || theme.muted
                         }
                       />
                       {tab.badge > 0 && (
@@ -3219,8 +3603,11 @@ function OnChattMobileApp() {
                 draft={draft}
                 theme={theme}
                 isMuted={mutedIds.has(activeContact.id)}
-                isPeerTyping={Boolean(typingByPeer[activeContact.id])}
-                onTypingChange={(isTyping) => sendTypingEvent(activeContact.id, isTyping)}
+                isPeerTyping={!isActiveSavedMessages && Boolean(typingByPeer[activeContact.id])}
+                isSavedMessages={isActiveSavedMessages}
+                onTypingChange={(isTyping) => {
+                  if (!isActiveSavedMessages) sendTypingEvent(activeContact.id, isTyping);
+                }}
                 wsConnected={wsConnected}
                 compactDensity={compactDensity}
                 searchOpen={chatSearchOpen}
@@ -3229,7 +3616,9 @@ function OnChattMobileApp() {
                   setInChatRoom(false);
                   setChatSearchOpen(false);
                 }}
-                onOpenDetails={() => setDetailsVisible(true)}
+                onOpenDetails={() => {
+                  if (!isActiveSavedMessages) setDetailsVisible(true);
+                }}
                 onDraftChange={setDraft}
                 onSendMessage={sendMessage}
                 onSendMeme={(url, caption, mediaType, replyContext) =>
@@ -3364,11 +3753,14 @@ function OnChattMobileApp() {
       <NewChatModal
         visible={newChatVisible}
         contacts={contacts}
+        followingIds={followingIds}
+        followerIds={followerIds}
         currentUserId={currentUserId}
         apiUrl={apiUrl}
         theme={theme}
         onRefreshContacts={refreshContacts}
         onSelectContact={openChatWithContact}
+        onOpenSavedMessages={openSavedMessages}
         onClose={() => setNewChatVisible(false)}
       />
 

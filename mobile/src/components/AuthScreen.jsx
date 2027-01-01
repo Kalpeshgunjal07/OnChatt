@@ -83,7 +83,7 @@ export function AuthScreen({ apiUrl, theme, onAuthenticated }) {
           showsVerticalScrollIndicator={false}
         >
           <View style={styles.brandMark}>
-            <View style={[styles.brandBubble, { backgroundColor: theme.heroBg || '#141517' }]}>
+            <View style={[styles.brandBubble, { backgroundColor: theme.accent || '#1D9BF0' }]}>
               <Text style={styles.brandLetter}>OC</Text>
             </View>
             <Text style={[styles.brandName, { color: theme.ink }]}>OnChatt</Text>
