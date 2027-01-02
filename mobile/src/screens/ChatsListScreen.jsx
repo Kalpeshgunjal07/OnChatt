@@ -74,11 +74,14 @@ export function ChatsListScreen({
 
   const connectedContacts = contacts.filter((person) => {
     const meta = getChatConnectionMeta(person, followingIds, followerIds, storyViewerId);
-    return meta.isConnected || Boolean(person.blocked_by_me);
+    if (meta.isSelf) return false;
+    const hasMessages = (conversationsMap[person.id] || []).length > 0;
+    return meta.isConnected || Boolean(person.blocked_by_me) || (hasMessages && !person.blocked_me);
   });
-  const unreadTotal = connectedContacts.filter(
-    (c) => !c.blocked_by_me && !c.is_blocked && (c.unread || 0) > 0
-  ).length;
+  const unreadTotal = connectedContacts.filter((c) => {
+    const meta = getChatConnectionMeta(c, followingIds, followerIds, storyViewerId);
+    return meta.isConnected && !c.blocked_by_me && !c.is_blocked && (c.unread || 0) > 0;
+  }).length;
   const savedThread = conversationsMap[storyViewerId] || [];
   const hasSavedItems = savedThread.length > 0;
 
@@ -86,7 +89,11 @@ export function ChatsListScreen({
     .filter((person) => {
       const thread = conversationsMap[person.id] || [];
       const hasMessages = thread.length > 0;
-      if (filterMode === 'Unread' && (person.blocked_by_me || !(person.unread > 0))) {
+      const meta = getChatConnectionMeta(person, followingIds, followerIds, storyViewerId);
+      if (
+        filterMode === 'Unread' &&
+        (!meta.isConnected || person.blocked_by_me || person.is_blocked || !(person.unread > 0))
+      ) {
         return false;
       }
       if (!normalizedQuery && !hasMessages && !person.blocked_by_me) {

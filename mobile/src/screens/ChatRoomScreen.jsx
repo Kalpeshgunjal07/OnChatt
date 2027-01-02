@@ -93,6 +93,7 @@ export function ChatRoomScreen({
   isMuted = false,
   isBlocked = false,
   isBlockedByMe = false,
+  isConnected = true,
   isPeerTyping = false,
   isSavedMessages = false,
   onTypingChange,
@@ -108,6 +109,7 @@ export function ChatRoomScreen({
   onDeleteMessages,
   onToggleMute,
   onToggleBlock,
+  onToggleFollow,
   onSendMemeToContact,
   onOpenUserProfile,
   savedPosts = [],
@@ -1445,6 +1447,58 @@ export function ChatRoomScreen({
               </Text>
             </Pressable>
           )}
+        </View>
+      ) : !isConnected && !isSavedMessages ? (
+        <View
+          style={{
+            marginHorizontal: 12,
+            marginBottom: Math.max(insets.bottom, 12),
+            marginTop: 6,
+            padding: 14,
+            borderRadius: 16,
+            borderWidth: 1,
+            borderColor: theme.accentBorder,
+            backgroundColor: theme.surface,
+            flexDirection: 'row',
+            alignItems: 'center',
+            gap: 12,
+          }}
+        >
+          <View
+            style={{
+              width: 38,
+              height: 38,
+              borderRadius: 19,
+              alignItems: 'center',
+              justifyContent: 'center',
+              backgroundColor: theme.accentSoft,
+            }}
+          >
+            <Ionicons name="person-add-outline" size={20} color={theme.accentInk} />
+          </View>
+          <View style={{ flex: 1 }}>
+            <Text style={{ color: theme.ink, fontSize: 13.5, fontFamily: FONTS.bold }}>
+              {`Follow ${contact?.name || 'this user'} to message`}
+            </Text>
+            <Text style={{ color: theme.muted, fontSize: 12, fontFamily: FONTS.regular, marginTop: 2 }}>
+              Your chat history is saved. Follow again to send new messages.
+            </Text>
+          </View>
+          <Pressable
+            onPress={() => onToggleFollow?.(contact)}
+            style={{
+              paddingHorizontal: 14,
+              paddingVertical: 7,
+              borderRadius: 999,
+              borderWidth: 1,
+              borderColor: theme.accentBorder,
+              backgroundColor: 'transparent',
+            }}
+          >
+            <Text style={{ color: theme.accentInk, fontSize: 12, fontFamily: FONTS.bold }}>
+              Follow
+            </Text>
+          </Pressable>
         </View>
       ) : (
       <View

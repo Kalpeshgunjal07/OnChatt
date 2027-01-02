@@ -284,6 +284,7 @@ function OnChattMobileApp() {
   const [e2eeKeyPair, setE2eeKeyPair] = useState(null);
   const e2eeKeyPairRef = useRef(null);
   const contactsRef = useRef(contacts);
+  const conversationsMapRef = useRef(conversationsMap);
   const inChatRoomRef = useRef(inChatRoom);
   const activeContactIdRef = useRef(activeContactId);
   const likedRef = useRef(liked);
@@ -306,6 +307,10 @@ function OnChattMobileApp() {
   useEffect(() => {
     contactsRef.current = contacts;
   }, [contacts]);
+
+  useEffect(() => {
+    conversationsMapRef.current = conversationsMap;
+  }, [conversationsMap]);
 
   useEffect(() => {
     inChatRoomRef.current = inChatRoom;
@@ -1888,7 +1893,11 @@ function OnChattMobileApp() {
       const knownConn = known
         ? getChatConnectionMeta(known, followingIds, followerIds, currentUserId)
         : conn;
-      if (!knownConn.isConnected && !known?.blocked_by_me) {
+      const hasHistory =
+        (conversationsMapRef.current[person.id] || []).length > 0 ||
+        Boolean(known?.id && (conversationsMapRef.current[known.id] || []).length > 0);
+      const isBlockedByPeer = Boolean(person.blocked_me || known?.blocked_me);
+      if (!knownConn.isConnected && !known?.blocked_by_me && !(hasHistory && !isBlockedByPeer)) {
         showToast('You can only chat with your followers or people you follow.', 'error');
         return;
       }
@@ -3925,6 +3934,10 @@ function OnChattMobileApp() {
                 isMuted={mutedIds.has(activeContact.id)}
                 isBlocked={Boolean(activeContact.is_blocked)}
                 isBlockedByMe={Boolean(activeContact.blocked_by_me)}
+                isConnected={
+                  isActiveSavedMessages ||
+                  getChatConnectionMeta(activeContact, followingIds, followerIds, currentUserId).isConnected
+                }
                 isPeerTyping={!isActiveSavedMessages && Boolean(typingByPeer[activeContact.id])}
                 isSavedMessages={isActiveSavedMessages}
                 onTypingChange={(isTyping) => {
@@ -3950,6 +3963,7 @@ function OnChattMobileApp() {
                 onDeleteMessages={(payload) => handleDeleteMessages(activeContact.id, payload)}
                 onToggleMute={() => toggleMuteContact(activeContact)}
                 onToggleBlock={handleToggleBlock}
+                onToggleFollow={handleToggleFollow}
                 savedPosts={savedPosts}
                 onToggleSavePost={handleToggleSavePost}
                 onSendMemeToContact={(person, url, mediaType, caption) => {

@@ -2682,7 +2682,9 @@ def get_conversation_previews(
         if peer_low in seen_keys:
             continue
         is_blocked_by_me = peer_low in blocked_by_me_low
-        if not is_saved and not is_blocked_by_me and (peer_low in blocked_low or peer_low not in connected_low):
+        # Keep saved messages, threads blocked by me, and existing threads where the peer has not blocked me.
+        # Unblocking deletes follows in both directions, so requiring connected_low here would make unblocked chats vanish.
+        if not is_saved and not is_blocked_by_me and peer_low in blocked_low:
             continue
         seen_keys.add(peer_low)
         previews[peer_id] = {
@@ -2694,6 +2696,7 @@ def get_conversation_previews(
             "media_type": infer_media_type(row["meme_url"], row["media_type"]),
             "seen": True if (is_saved or is_blocked_by_me) else bool(row["seen"]),
             "is_saved_messages": is_saved,
+            "is_connected": True if is_saved else (peer_low in connected_low),
             "blocked_by_me": is_blocked_by_me,
             "time": format_message_time(row["created_at"]),
             "created_at": row["created_at"],
@@ -2724,7 +2727,12 @@ def get_messages(
                 if _is_blocked(db, uid, peer_id):
                     raise HTTPException(status_code=403, detail="You cannot view messages with this user")
                 if not _is_connected(db, uid, peer_id):
-                    raise HTTPException(status_code=403, detail="You can only chat with your followers or people you follow")
+                    has_history = db.execute(
+                        "SELECT 1 FROM messages WHERE LOWER(conversation_id)=LOWER(?) LIMIT 1",
+                        (conversation_id.strip(),),
+                    ).fetchone() is not None
+                    if not has_history:
+                        raise HTTPException(status_code=403, detail="You can only chat with your followers or people you follow")
         rows = db.execute(
             """SELECT id,sender_id,text,meme_url,media_type,reply_to_text,reply_to_sender,reaction,created_at,seen,seen_at
                FROM messages WHERE LOWER(conversation_id)=LOWER(?)
