@@ -2010,13 +2010,14 @@ export function ChatRoomScreen({
         onNotify={onNotify}
       />
 
-      <ChatMediaViewer
-        item={viewerMedia}
-        apiUrl={apiUrl}
-        onClose={() => setViewerMedia(null)}
-      />
     </RootContainer>
     </Animated.View>
+
+    <ChatMediaViewer
+      item={viewerMedia}
+      apiUrl={apiUrl}
+      onClose={() => setViewerMedia(null)}
+    />
 
     <WallpaperPreviewModal
       visible={Boolean(previewState)}

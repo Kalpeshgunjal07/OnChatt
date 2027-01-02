@@ -1,16 +1,16 @@
 import { useEffect, useRef, useState } from 'react';
 import {
+  ActivityIndicator,
   Animated,
-  Dimensions,
+  BackHandler,
   Image,
-  Modal,
   PanResponder,
   Pressable,
   Share,
-  StatusBar,
   StyleSheet,
   Text,
   View,
+  useWindowDimensions,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
@@ -18,61 +18,68 @@ import { VideoMemePlayer } from './VideoMemePlayer';
 import { DEFAULT_API_URL, isVideoMedia, resolveMediaUrl } from '../data/seedData';
 import { FONTS } from '../theme/fonts';
 
-const SCREEN_H = Dimensions.get('window').height;
-
-export function ChatMediaViewer({ item, apiUrl = DEFAULT_API_URL, onClose }) {
+function ChatMediaViewerInner({ item, apiUrl, onClose }) {
+  const { width: screenWidth, height: screenHeight } = useWindowDimensions();
   const insets = useSafeAreaInsets();
-  const [renderedItem, setRenderedItem] = useState(null);
   const [chromeVisible, setChromeVisible] = useState(true);
+  const [loading, setLoading] = useState(!isVideoMedia(item?.url, item?.media_type));
+  const [imgError, setImgError] = useState(false);
   const closingRef = useRef(false);
   const onCloseRef = useRef(onClose);
+
+  const [fadeAnim] = useState(() => new Animated.Value(0));
+  const [dragY] = useState(() => new Animated.Value(0));
+  const [panHandlers, setPanHandlers] = useState({});
 
   useEffect(() => {
     onCloseRef.current = onClose;
   }, [onClose]);
 
-  const [bgProgress] = useState(() => new Animated.Value(0));
-  const [openProgress] = useState(() => new Animated.Value(0));
-  const [dragY] = useState(() => new Animated.Value(0));
+  useEffect(() => {
+    Animated.timing(fadeAnim, {
+      toValue: 1,
+      duration: 160,
+      useNativeDriver: true,
+    }).start();
+  }, [fadeAnim]);
 
-  const animateClose = () => {
+  const handleClose = () => {
     if (closingRef.current) return;
     closingRef.current = true;
     Animated.parallel([
-      Animated.timing(bgProgress, {
+      Animated.timing(fadeAnim, {
         toValue: 0,
-        duration: 165,
-        useNativeDriver: true,
-      }),
-      Animated.timing(openProgress, {
-        toValue: 0,
-        duration: 165,
+        duration: 145,
         useNativeDriver: true,
       }),
       Animated.timing(dragY, {
-        toValue: Math.max(110, SCREEN_H * 0.22),
-        duration: 165,
+        toValue: Math.max(100, screenHeight * 0.2),
+        duration: 145,
         useNativeDriver: true,
       }),
     ]).start(() => {
-      setRenderedItem(null);
-      dragY.setValue(0);
       closingRef.current = false;
       onCloseRef.current?.();
     });
   };
 
-  const animateCloseRef = useRef(animateClose);
+  const handleCloseRef = useRef(handleClose);
   useEffect(() => {
-    animateCloseRef.current = animateClose;
+    handleCloseRef.current = handleClose;
   });
 
-  const [panHandlers, setPanHandlers] = useState({});
+  useEffect(() => {
+    const sub = BackHandler.addEventListener('hardwareBackPress', () => {
+      handleCloseRef.current?.();
+      return true;
+    });
+    return () => sub.remove();
+  }, []);
 
   useEffect(() => {
     const responder = PanResponder.create({
       onMoveShouldSetPanResponder: (_, gs) =>
-        Math.abs(gs.dy) > 10 && Math.abs(gs.dy) > Math.abs(gs.dx) * 1.35,
+        Math.abs(gs.dy) > 12 && Math.abs(gs.dy) > Math.abs(gs.dx) * 1.4,
       onPanResponderTerminationRequest: () => false,
       onPanResponderMove: (_, gs) => {
         if (gs.dy > -60) {
@@ -81,7 +88,7 @@ export function ChatMediaViewer({ item, apiUrl = DEFAULT_API_URL, onClose }) {
       },
       onPanResponderRelease: (_, gs) => {
         if (gs.dy > 105 || gs.vy > 0.8) {
-          animateCloseRef.current?.();
+          handleCloseRef.current?.();
         } else {
           Animated.spring(dragY, {
             toValue: 0,
@@ -102,283 +109,235 @@ export function ChatMediaViewer({ item, apiUrl = DEFAULT_API_URL, onClose }) {
     return () => clearTimeout(t);
   }, [dragY]);
 
-  useEffect(() => {
-    if (item) {
-      closingRef.current = false;
-      const t = setTimeout(() => {
-        setRenderedItem(item);
-        setChromeVisible(true);
-        dragY.setValue(0);
-        bgProgress.setValue(0);
-        openProgress.setValue(0);
-        Animated.parallel([
-          Animated.timing(bgProgress, {
-            toValue: 1,
-            duration: 140,
-            useNativeDriver: true,
-          }),
-          Animated.spring(openProgress, {
-            toValue: 1,
-            damping: 22,
-            stiffness: 240,
-            mass: 0.8,
-            useNativeDriver: true,
-          }),
-        ]).start();
-      }, 0);
-      return () => clearTimeout(t);
-    }
-    if (!closingRef.current) {
-      const t = setTimeout(() => {
-        setRenderedItem((prev) => {
-          if (!prev) return prev;
-          closingRef.current = true;
-          Animated.parallel([
-            Animated.timing(bgProgress, {
-              toValue: 0,
-              duration: 160,
-              useNativeDriver: true,
-            }),
-            Animated.timing(openProgress, {
-              toValue: 0,
-              duration: 160,
-              useNativeDriver: true,
-            }),
-          ]).start(() => {
-            setRenderedItem(null);
-            dragY.setValue(0);
-            closingRef.current = false;
-          });
-          return prev;
-        });
-      }, 0);
-      return () => clearTimeout(t);
-    }
-    return undefined;
-  }, [item, bgProgress, openProgress, dragY]);
-
-  if (!renderedItem) return null;
-
-  const isVideo = isVideoMedia(renderedItem.url, renderedItem.media_type);
-  const resolvedUri = resolveMediaUrl(renderedItem.url, apiUrl);
-
-  const dragFade = dragY.interpolate({
-    inputRange: [-120, 0, 260],
-    outputRange: [0.85, 1, 0.35],
-    extrapolate: 'clamp',
-  });
-  const backdropOpacity = Animated.multiply(bgProgress, dragFade);
-  const contentScale = Animated.multiply(
-    openProgress.interpolate({
-      inputRange: [0, 1],
-      outputRange: [0.92, 1],
-    }),
-    dragY.interpolate({
-      inputRange: [0, 280],
-      outputRange: [1, 0.88],
-      extrapolate: 'clamp',
-    })
-  );
+  const isVideo = isVideoMedia(item.url, item.media_type);
+  const resolvedUri = resolveMediaUrl(item.url, apiUrl);
 
   const handleShare = () => {
-    const message = [renderedItem.caption, resolvedUri].filter(Boolean).join('\n');
+    const message = [item.caption, resolvedUri].filter(Boolean).join('\n');
     if (message) {
       Share.share({ message }).catch(() => {});
     }
   };
 
   return (
-    <Modal
-      visible={Boolean(renderedItem)}
-      transparent
-      animationType="none"
-      statusBarTranslucent
-      onRequestClose={animateClose}
+    <Animated.View
+      style={[
+        styles.overlayRoot,
+        {
+          width: screenWidth,
+          height: screenHeight,
+          opacity: fadeAnim,
+        },
+      ]}
     >
-      <View style={styles.root}>
-        <StatusBar barStyle="light-content" backgroundColor="#080A10" />
+      {/* Solid dark base + safe ambient blurred photo layer */}
+      {!isVideo && Boolean(resolvedUri) && !imgError && (
+        <Image
+          source={{ uri: resolvedUri }}
+          resizeMode="cover"
+          blurRadius={18}
+          style={{
+            position: 'absolute',
+            top: -24,
+            left: -24,
+            width: screenWidth + 48,
+            height: screenHeight + 48,
+            opacity: 0.42,
+          }}
+        />
+      )}
+      <View
+        pointerEvents="none"
+        style={[
+          StyleSheet.absoluteFillObject,
+          {
+            backgroundColor: isVideo
+              ? 'rgba(8, 10, 16, 0.96)'
+              : 'rgba(8, 10, 16, 0.34)',
+          },
+        ]}
+      />
 
-        {/* Ambient Blurred Photo Backdrop + Deep Frosted Scrim */}
-        <Animated.View
-          pointerEvents="none"
-          style={[styles.backdropWrap, { opacity: backdropOpacity }]}
+      {/* Focused Media Stage (no elevation/shadow wrapper so Android renders crisp every time) */}
+      <Animated.View
+        style={[
+          styles.mediaStage,
+          {
+            width: screenWidth,
+            height: screenHeight,
+            transform: [{ translateY: dragY }],
+          },
+        ]}
+        {...panHandlers}
+      >
+        <Pressable
+          style={[styles.mediaTapWrap, { width: screenWidth, height: screenHeight }]}
+          onPress={() => {
+            if (!isVideo) setChromeVisible((prev) => !prev);
+          }}
         >
-          {!isVideo && Boolean(resolvedUri) && (
+          {isVideo ? (
+            <VideoMemePlayer
+              uri={resolvedUri}
+              style={{ width: screenWidth, height: Math.round(screenHeight * 0.82) }}
+              contentFit="contain"
+              autoPlay
+              loop
+              nativeControls
+              allowsFullscreen
+            />
+          ) : imgError || !resolvedUri ? (
+            <View style={styles.errorCard}>
+              <Ionicons name="image-outline" size={28} color="#EF4444" />
+              <Text style={styles.errorTitle}>Could not load image</Text>
+              <Text style={styles.errorSub}>Please check your connection and try again.</Text>
+            </View>
+          ) : (
             <Image
+              key={resolvedUri}
               source={{ uri: resolvedUri }}
-              style={styles.ambientBlurImg}
-              resizeMode="cover"
-              blurRadius={42}
+              resizeMode="contain"
+              onLoadStart={() => {
+                setLoading(true);
+                setImgError(false);
+              }}
+              onLoadEnd={() => setLoading(false)}
+              onError={() => {
+                setLoading(false);
+                setImgError(true);
+              }}
+              style={{
+                width: screenWidth,
+                height: screenHeight,
+              }}
             />
           )}
-          <View
-            style={[
-              styles.backdropTint,
-              {
-                backgroundColor: isVideo
-                  ? 'rgba(8, 10, 16, 0.96)'
-                  : 'rgba(8, 10, 16, 0.62)',
-              },
-            ]}
-          />
-        </Animated.View>
+        </Pressable>
 
-        {/* Focused Media Stage */}
-        <Animated.View
+        {!isVideo && loading && !imgError && (
+          <View pointerEvents="none" style={styles.loaderOverlay}>
+            <ActivityIndicator size="large" color="#FFFFFF" />
+          </View>
+        )}
+      </Animated.View>
+
+      {/* Minimal Floating Glass Top Controls */}
+      {chromeVisible && (
+        <View
+          pointerEvents="box-none"
           style={[
-            styles.mediaStage,
-            {
-              opacity: openProgress,
-              transform: [{ translateY: dragY }, { scale: contentScale }],
-            },
+            styles.topBar,
+            { paddingTop: Math.max(insets.top, 14) + 6 },
           ]}
-          {...panHandlers}
         >
-          <Pressable
-            style={styles.mediaTapWrap}
-            onPress={() => {
-              if (!isVideo) setChromeVisible((prev) => !prev);
-            }}
-          >
-            {isVideo ? (
-              <VideoMemePlayer
-                uri={resolvedUri}
-                style={styles.fullVideo}
-                contentFit="contain"
-                autoPlay
-                loop
-                nativeControls
-                allowsFullscreen
-              />
-            ) : (
-              <View style={styles.imageCardShadow}>
-                <Image
-                  source={{ uri: resolvedUri }}
-                  style={styles.fullImage}
-                  resizeMode="contain"
-                />
-              </View>
+          <View style={styles.metaPill}>
+            <Text style={styles.authorText} numberOfLines={1}>
+              {item.author || 'Media'}
+            </Text>
+            {Boolean(item.time) && (
+              <Text style={styles.timeText}>{item.time}</Text>
             )}
-          </Pressable>
-        </Animated.View>
+          </View>
 
-        {/* Minimal Floating Glass Top Controls */}
-        {chromeVisible && (
-          <Animated.View
-            pointerEvents="box-none"
-            style={[
-              styles.topBar,
-              {
-                paddingTop: Math.max(insets.top, 14) + 6,
-                opacity: backdropOpacity,
-              },
-            ]}
-          >
-            <View style={styles.metaPill}>
-              <Text style={styles.authorText} numberOfLines={1}>
-                {renderedItem.author || 'Media'}
-              </Text>
-              {Boolean(renderedItem.time) && (
-                <Text style={styles.timeText}>{renderedItem.time}</Text>
-              )}
-            </View>
-
-            <View style={styles.topActions}>
-              {Boolean(resolvedUri) && (
-                <Pressable
-                  onPress={handleShare}
-                  hitSlop={8}
-                  style={({ pressed }) => [styles.glassBtn, pressed && { opacity: 0.72 }]}
-                  accessibilityLabel="Share media"
-                >
-                  <Ionicons name="share-outline" size={19} color="#FFFFFF" />
-                </Pressable>
-              )}
+          <View style={styles.topActions}>
+            {Boolean(resolvedUri) && (
               <Pressable
-                onPress={animateClose}
-                hitSlop={10}
+                onPress={handleShare}
+                hitSlop={8}
                 style={({ pressed }) => [styles.glassBtn, pressed && { opacity: 0.72 }]}
-                accessibilityLabel="Close media viewer"
+                accessibilityLabel="Share media"
               >
-                <Ionicons name="close" size={21} color="#FFFFFF" />
+                <Ionicons name="share-outline" size={19} color="#FFFFFF" />
               </Pressable>
-            </View>
-          </Animated.View>
-        )}
+            )}
+            <Pressable
+              onPress={handleClose}
+              hitSlop={10}
+              style={({ pressed }) => [styles.glassBtn, pressed && { opacity: 0.72 }]}
+              accessibilityLabel="Close media viewer"
+            >
+              <Ionicons name="close" size={21} color="#FFFFFF" />
+            </Pressable>
+          </View>
+        </View>
+      )}
 
-        {/* Optional Floating Glass Caption Pill */}
-        {chromeVisible && Boolean(renderedItem.caption) && (
-          <Animated.View
-            pointerEvents="none"
-            style={[
-              styles.captionWrap,
-              {
-                paddingBottom: Math.max(insets.bottom, 16) + 10,
-                opacity: backdropOpacity,
-              },
-            ]}
-          >
-            <View style={styles.captionPill}>
-              <Text style={styles.captionText}>{renderedItem.caption}</Text>
-            </View>
-          </Animated.View>
-        )}
-      </View>
-    </Modal>
+      {/* Optional Floating Glass Caption Pill */}
+      {chromeVisible && Boolean(item.caption) && (
+        <View
+          pointerEvents="none"
+          style={[
+            styles.captionWrap,
+            { paddingBottom: Math.max(insets.bottom, 16) + 10 },
+          ]}
+        >
+          <View style={styles.captionPill}>
+            <Text style={styles.captionText}>{item.caption}</Text>
+          </View>
+        </View>
+      )}
+    </Animated.View>
+  );
+}
+
+/**
+ * In-tree full-screen overlay (not a nested Android Modal) with solid dark base +
+ * safe ambient blurRadius=18 photo backdrop so Android always renders the image crisply.
+ */
+export function ChatMediaViewer({ item, apiUrl = DEFAULT_API_URL, onClose }) {
+  if (!item) return null;
+  return (
+    <ChatMediaViewerInner
+      key={String(item.url || item.time || 'media')}
+      item={item}
+      apiUrl={apiUrl}
+      onClose={onClose}
+    />
   );
 }
 
 const styles = StyleSheet.create({
-  root: {
-    flex: 1,
-    justifyContent: 'center',
-    alignItems: 'center',
-  },
-  backdropWrap: {
+  overlayRoot: {
     ...StyleSheet.absoluteFillObject,
-    overflow: 'hidden',
     backgroundColor: '#080A10',
-  },
-  ambientBlurImg: {
-    ...StyleSheet.absoluteFillObject,
-    width: '100%',
-    height: '100%',
-    transform: [{ scale: 1.18 }],
-  },
-  backdropTint: {
-    ...StyleSheet.absoluteFillObject,
+    overflow: 'hidden',
+    zIndex: 998,
+    elevation: 28,
   },
   mediaStage: {
-    flex: 1,
-    width: '100%',
     justifyContent: 'center',
     alignItems: 'center',
   },
   mediaTapWrap: {
-    flex: 1,
-    width: '100%',
     justifyContent: 'center',
     alignItems: 'center',
   },
-  imageCardShadow: {
-    width: '100%',
-    height: '100%',
-    justifyContent: 'center',
+  loaderOverlay: {
+    ...StyleSheet.absoluteFillObject,
     alignItems: 'center',
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 14 },
-    shadowOpacity: 0.36,
-    shadowRadius: 24,
-    elevation: 14,
+    justifyContent: 'center',
   },
-  fullImage: {
-    width: '100%',
-    height: '100%',
+  errorCard: {
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: 22,
+    paddingVertical: 18,
+    borderRadius: 18,
+    backgroundColor: 'rgba(18, 22, 32, 0.85)',
+    borderWidth: 1,
+    borderColor: 'rgba(255, 255, 255, 0.14)',
+    maxWidth: 260,
   },
-  fullVideo: {
-    width: '100%',
-    height: '82%',
-    backgroundColor: 'transparent',
+  errorTitle: {
+    color: '#FFFFFF',
+    fontSize: 14.5,
+    fontFamily: FONTS.bold,
+  },
+  errorSub: {
+    color: 'rgba(255, 255, 255, 0.72)',
+    fontSize: 12.5,
+    fontFamily: FONTS.regular,
+    textAlign: 'center',
   },
   topBar: {
     position: 'absolute',
@@ -396,9 +355,9 @@ const styles = StyleSheet.create({
     paddingHorizontal: 14,
     paddingVertical: 7,
     borderRadius: 999,
-    backgroundColor: 'rgba(14, 16, 24, 0.56)',
+    backgroundColor: 'rgba(14, 16, 24, 0.62)',
     borderWidth: 1,
-    borderColor: 'rgba(255, 255, 255, 0.14)',
+    borderColor: 'rgba(255, 255, 255, 0.16)',
   },
   authorText: {
     color: '#FFFFFF',
@@ -406,7 +365,7 @@ const styles = StyleSheet.create({
     fontFamily: FONTS.displayBold,
   },
   timeText: {
-    color: 'rgba(255, 255, 255, 0.72)',
+    color: 'rgba(255, 255, 255, 0.75)',
     fontSize: 11,
     fontFamily: FONTS.medium,
     marginTop: 1,
@@ -422,9 +381,9 @@ const styles = StyleSheet.create({
     borderRadius: 20,
     alignItems: 'center',
     justifyContent: 'center',
-    backgroundColor: 'rgba(14, 16, 24, 0.56)',
+    backgroundColor: 'rgba(14, 16, 24, 0.62)',
     borderWidth: 1,
-    borderColor: 'rgba(255, 255, 255, 0.16)',
+    borderColor: 'rgba(255, 255, 255, 0.18)',
   },
   captionWrap: {
     position: 'absolute',
@@ -439,7 +398,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 16,
     paddingVertical: 10,
     borderRadius: 18,
-    backgroundColor: 'rgba(14, 16, 24, 0.6)',
+    backgroundColor: 'rgba(14, 16, 24, 0.65)',
     borderWidth: 1,
     borderColor: 'rgba(255, 255, 255, 0.14)',
   },
