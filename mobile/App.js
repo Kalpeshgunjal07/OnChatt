@@ -3913,6 +3913,7 @@ function OnChattMobileApp() {
         <Modal
           visible={inChatRoom}
           transparent
+          statusBarTranslucent
           animationType="slide"
           onRequestClose={() => {
             setInChatRoom(false);

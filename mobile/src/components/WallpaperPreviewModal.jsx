@@ -13,6 +13,7 @@ import {
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { FONTS } from '../theme/fonts';
+import { getModalTopInset } from '../utils/safeArea';
 import { resolveMediaUrl } from '../data/seedData';
 import {
   WALLPAPER_MAX_DIM,
@@ -503,7 +504,7 @@ function WallpaperPreviewInner({
       {/* Minimal Floating Top Controls */}
       <View
         pointerEvents="box-none"
-        style={[styles.topBar, { paddingTop: Math.max(insets.top, 12) + 6 }]}
+        style={[styles.topBar, { paddingTop: getModalTopInset(insets) + 8 }]}
       >
         <Pressable
           onPress={onCancel}

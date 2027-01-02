@@ -7,6 +7,7 @@ import {
   PanResponder,
   Pressable,
   Share,
+  StatusBar,
   StyleSheet,
   Text,
   View,
@@ -16,6 +17,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { VideoMemePlayer } from './VideoMemePlayer';
 import { DEFAULT_API_URL, isVideoMedia, resolveMediaUrl } from '../data/seedData';
+import { getModalTopInset } from '../utils/safeArea';
 import { FONTS } from '../theme/fonts';
 
 function ChatMediaViewerInner({ item, apiUrl, onClose }) {
@@ -124,12 +126,11 @@ function ChatMediaViewerInner({ item, apiUrl, onClose }) {
       style={[
         styles.overlayRoot,
         {
-          width: screenWidth,
-          height: screenHeight,
           opacity: fadeAnim,
         },
       ]}
     >
+      <StatusBar barStyle="light-content" backgroundColor="transparent" translucent />
       {/* Solid dark base + safe ambient blurred photo layer */}
       {!isVideo && Boolean(resolvedUri) && !imgError && (
         <Image
@@ -140,8 +141,8 @@ function ChatMediaViewerInner({ item, apiUrl, onClose }) {
             position: 'absolute',
             top: -24,
             left: -24,
-            width: screenWidth + 48,
-            height: screenHeight + 48,
+            right: -24,
+            bottom: -24,
             opacity: 0.42,
           }}
         />
@@ -163,15 +164,15 @@ function ChatMediaViewerInner({ item, apiUrl, onClose }) {
         style={[
           styles.mediaStage,
           {
-            width: screenWidth,
-            height: screenHeight,
+            flex: 1,
+            width: '100%',
             transform: [{ translateY: dragY }],
           },
         ]}
         {...panHandlers}
       >
         <Pressable
-          style={[styles.mediaTapWrap, { width: screenWidth, height: screenHeight }]}
+          style={[styles.mediaTapWrap, { flex: 1, width: '100%' }]}
           onPress={() => {
             if (!isVideo) setChromeVisible((prev) => !prev);
           }}
@@ -207,8 +208,8 @@ function ChatMediaViewerInner({ item, apiUrl, onClose }) {
                 setImgError(true);
               }}
               style={{
-                width: screenWidth,
-                height: screenHeight,
+                width: '100%',
+                height: '100%',
               }}
             />
           )}
@@ -227,7 +228,7 @@ function ChatMediaViewerInner({ item, apiUrl, onClose }) {
           pointerEvents="box-none"
           style={[
             styles.topBar,
-            { paddingTop: Math.max(insets.top, 14) + 6 },
+            { paddingTop: getModalTopInset(insets) + 8 },
           ]}
         >
           <View style={styles.metaPill}>
