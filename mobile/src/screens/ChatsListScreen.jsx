@@ -30,7 +30,7 @@ function getPreviewSummary(messages, contact, isTyping = false) {
     return { text: '', isTyping: false, time: '' };
   }
   const prefix = last.from === 'me' ? 'You: ' : '';
-  const memeLabel = isVideoMedia(last.meme, last.media_type) ? 'Video' : 'Meme';
+  const memeLabel = isVideoMedia(last.meme, last.media_type) ? 'Video' : 'Photo';
   const rawText = typeof last.text === 'string' ? last.text : '';
   const safeText = rawText.startsWith('e2ee:v1:') ? 'Message' : rawText;
   const body = safeText ? safeText : memeLabel;

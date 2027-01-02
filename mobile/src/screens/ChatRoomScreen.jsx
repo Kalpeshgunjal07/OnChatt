@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
@@ -27,6 +27,7 @@ import { Avatar } from '../components/Avatar';
 import { CircleOutlineButton } from '../components/BentoCards';
 import { CallsModal } from '../components/CallsModal';
 import { ChatMemeExploreModal } from '../components/ChatMemeExploreModal';
+import { ChatMediaViewer } from '../components/ChatMediaViewer';
 import { FullEmojiPicker } from '../components/FullEmojiPicker';
 import {
   CHAT_THEME_PRESETS,
@@ -116,6 +117,18 @@ export function ChatRoomScreen({
   const [searchQuery, setSearchQuery] = useState('');
   const [memePickerOpen, setMemePickerOpen] = useState(false);
   const [exploreInitialItem, setExploreInitialItem] = useState(null);
+  const [viewerMedia, setViewerMedia] = useState(null);
+  const feedPostUrlSet = useMemo(() => {
+    const set = new Set();
+    (memes || []).forEach((m) => {
+      if (m?.url) {
+        const raw = String(m.url).trim();
+        set.add(raw);
+        set.add(resolveMediaUrl(raw, apiUrl));
+      }
+    });
+    return set;
+  }, [memes, apiUrl]);
   const [emojiPickerOpen, setEmojiPickerOpen] = useState(false);
   const [keyboardHeight, setKeyboardHeight] = useState(292);
   const [keyboardOpen, setKeyboardOpen] = useState(false);
@@ -966,19 +979,34 @@ export function ChatRoomScreen({
                   const isVid = isVideoMedia(item.meme, item.media_type);
                   const hasCaption = Boolean(item.text);
                   const hasReply = Boolean(item.reply_to_text);
-                  const openSharedMedia = () => {
-                    setExploreInitialItem({
+                  const resolvedUrl = resolveMediaUrl(item.meme, apiUrl);
+                  const isSharedPost =
+                    Boolean(item.is_post) ||
+                    feedPostUrlSet.has(String(item.meme).trim()) ||
+                    feedPostUrlSet.has(resolvedUrl);
+                  const openMedia = () => {
+                    if (selectMode) {
+                      toggleSelectedId(item.id);
+                      return;
+                    }
+                    const mediaPayload = {
                       url: item.meme,
                       media_type: isVid ? 'video' : item.media_type,
                       title: item.text || '',
+                      caption: item.text || '',
                       author: isMe ? 'You' : contact.name,
                       time: formatLocalMessageTime(item.created_at, item.time),
-                    });
-                    setMemePickerOpen(true);
+                    };
+                    if (isSharedPost) {
+                      setExploreInitialItem(mediaPayload);
+                      setMemePickerOpen(true);
+                    } else {
+                      setViewerMedia(mediaPayload);
+                    }
                   };
                   return (
                     <Pressable
-                      onPress={openSharedMedia}
+                      onPress={openMedia}
                       onLongPress={() => setSelectedMsg(item)}
                       style={({ pressed }) => [
                         styles.sharedCard,
@@ -987,7 +1015,7 @@ export function ChatRoomScreen({
                           borderColor: isMe ? theme.lineStrong : theme.line,
                         },
                         isMe ? { borderBottomRightRadius: 6 } : { borderBottomLeftRadius: 6 },
-                        pressed && { opacity: 0.92 },
+                        pressed && { opacity: 0.92, transform: [{ scale: 0.99 }] },
                       ]}
                     >
                       <View style={styles.sharedMediaWrap}>
@@ -1006,7 +1034,7 @@ export function ChatRoomScreen({
                           </View>
                         ) : (
                           <Image
-                            source={{ uri: resolveMediaUrl(item.meme, apiUrl) }}
+                            source={{ uri: resolvedUrl }}
                             style={[styles.sharedMedia, { backgroundColor: theme.surface2 }]}
                             resizeMode="cover"
                           />
@@ -1061,7 +1089,7 @@ export function ChatRoomScreen({
                             <Text
                               style={[
                                 styles.sharedCaptionText,
-                                { color: isMe ? theme.bubbleMeText : theme.bubbleThemText },
+                                { color: isMe ? myBubbleText : theme.bubbleThemText },
                               ]}
                               numberOfLines={4}
                             >
@@ -1069,7 +1097,7 @@ export function ChatRoomScreen({
                             </Text>
                           )}
                         </View>
-                      ) : (
+                      ) : isSharedPost ? (
                         <View
                           style={[
                             styles.sharedMetaFooter,
@@ -1092,7 +1120,7 @@ export function ChatRoomScreen({
                           </Text>
                           <Ionicons name="chevron-forward" size={14} color={theme.muted} />
                         </View>
-                      )}
+                      ) : null}
                     </Pressable>
                   );
                 })()}
@@ -1648,14 +1676,24 @@ export function ChatRoomScreen({
         apiUrl={apiUrl}
         onClose={() => setMediaSheetOpen(false)}
         onPressMedia={(item) => {
-          setExploreInitialItem({
+          const resolvedUrl = resolveMediaUrl(item.url, apiUrl);
+          const isSharedPost =
+            feedPostUrlSet.has(String(item.url).trim()) ||
+            feedPostUrlSet.has(resolvedUrl);
+          const payload = {
             url: item.url,
             media_type: item.isVideo ? 'video' : 'image',
             title: item.caption || '',
+            caption: item.caption || '',
             author: contact.name || 'Chat',
             time: item.time,
-          });
-          setMemePickerOpen(true);
+          };
+          if (isSharedPost) {
+            setExploreInitialItem(payload);
+            setMemePickerOpen(true);
+          } else {
+            setViewerMedia(payload);
+          }
         }}
       />
 
@@ -1665,6 +1703,12 @@ export function ChatRoomScreen({
         currentSettings={chatTheme}
         onClose={() => setThemeSheetOpen(false)}
         onUpdateSettings={updateChatTheme}
+      />
+
+      <ChatMediaViewer
+        item={viewerMedia}
+        apiUrl={apiUrl}
+        onClose={() => setViewerMedia(null)}
       />
     </RootContainer>
     </Animated.View>
