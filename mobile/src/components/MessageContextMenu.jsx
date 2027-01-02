@@ -21,6 +21,7 @@ function MessageContextMenuInner({
   actions,
   keyboardBottomOffset = 0,
   onReact,
+  onOpenMoreReactions,
   onClose,
 }) {
   const { width: screenWidth, height: screenHeight } = useWindowDimensions();
@@ -43,6 +44,7 @@ function MessageContextMenuInner({
     safeTop + 260,
     screenHeight - Math.max(insets.bottom || 0, 12) - 74 - keyboardBottomOffset
   );
+  const hasAddButton = Boolean(onOpenMoreReactions);
 
   const pos = computeMessageMenuPosition({
     anchor,
@@ -52,6 +54,7 @@ function MessageContextMenuInner({
     safeTop,
     safeBottom,
     emojiCount: reactions.length,
+    hasAddButton,
     actionCount: actions.length,
   });
 
@@ -84,7 +87,7 @@ function MessageContextMenuInner({
         },
       ]}
     >
-      {/* Floating Emoji Reaction Pill (Top) */}
+      {/* Floating Emoji Reaction Pill (Tightly stacked on top) */}
       <Animated.View
         onStartShouldSetResponder={() => true}
         style={[
@@ -116,13 +119,30 @@ function MessageContextMenuInner({
                 },
                 pressed && { transform: [{ scale: 1.22 }] },
               ]}
-              hitSlop={4}
+              hitSlop={3}
               accessibilityLabel={`React with ${emoji}`}
             >
               <Text style={styles.emojiText}>{emoji}</Text>
             </Pressable>
           );
         })}
+        {hasAddButton && (
+          <Pressable
+            onPress={() => onOpenMoreReactions?.()}
+            style={({ pressed }) => [
+              styles.addEmojiBtn,
+              {
+                backgroundColor: theme.surface2,
+                borderColor: theme.line,
+              },
+              pressed && { opacity: 0.72, transform: [{ scale: 0.94 }] },
+            ]}
+            hitSlop={4}
+            accessibilityLabel="More reaction emojis"
+          >
+            <Ionicons name="add" size={18} color={theme.inkSecondary || theme.ink} />
+          </Pressable>
+        )}
       </Animated.View>
 
       {/* Vertical Single-Column Action Menu Card */}
@@ -189,6 +209,7 @@ export function MessageContextMenu({
   actions = [],
   keyboardBottomOffset = 0,
   onReact,
+  onOpenMoreReactions,
   onClose,
 }) {
   return (
@@ -209,6 +230,7 @@ export function MessageContextMenu({
           actions={actions}
           keyboardBottomOffset={keyboardBottomOffset}
           onReact={onReact}
+          onOpenMoreReactions={onOpenMoreReactions}
           onClose={onClose}
         />
       ) : null}
@@ -226,7 +248,7 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    paddingHorizontal: 8,
+    paddingHorizontal: 7,
     borderRadius: 999,
     borderWidth: 1,
     shadowColor: '#000',
@@ -236,14 +258,22 @@ const styles = StyleSheet.create({
     elevation: 8,
   },
   emojiBtn: {
-    width: 36,
-    height: 36,
-    borderRadius: 18,
+    width: 34,
+    height: 34,
+    borderRadius: 17,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  addEmojiBtn: {
+    width: 30,
+    height: 30,
+    borderRadius: 15,
+    borderWidth: 1,
     alignItems: 'center',
     justifyContent: 'center',
   },
   emojiText: {
-    fontSize: 20,
+    fontSize: 19,
   },
   menuCard: {
     position: 'absolute',

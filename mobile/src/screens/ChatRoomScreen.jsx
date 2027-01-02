@@ -54,8 +54,10 @@ import {
   isVideoMedia,
   resolveMediaUrl,
 } from '../data/seedData';
+import { replaceLastReaction } from '../utils/messageMenu';
 
 const QUICK_REACTIONS = ['❤️', '😂', '🔥', '😮', '👍'];
+const QUICK_REACTIONS_STORAGE_KEY = 'onchatt_quick_reactions_v1';
 const CHAT_ICEBREAKERS = ['👋 Hey!', '😂 Meme?', '🔥 What’s up?', '☕ Free now?'];
 
 const DOUBLE_TAP_MS = 300;
@@ -150,7 +152,29 @@ export function ChatRoomScreen({
   const [uploadingMedia, setUploadingMedia] = useState(false);
   const [selectedMsg, setSelectedMsg] = useState(null);
   const [selectedAnchor, setSelectedAnchor] = useState(null);
+  const [quickReactions, setQuickReactions] = useState(QUICK_REACTIONS);
+  const [reactionPickerMsg, setReactionPickerMsg] = useState(null);
   const [replyToMsg, setReplyToMsg] = useState(null);
+
+  useEffect(() => {
+    let active = true;
+    AsyncStorage.getItem(QUICK_REACTIONS_STORAGE_KEY)
+      .then((raw) => {
+        if (!active || !raw) return;
+        const parsed = JSON.parse(raw);
+        if (
+          Array.isArray(parsed) &&
+          parsed.length === QUICK_REACTIONS.length &&
+          parsed.every((e) => typeof e === 'string' && e.length > 0)
+        ) {
+          setQuickReactions(parsed);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
   const [callState, setCallState] = useState(null);
 
   // 3-dot menu sheets, multi-select deletion, wallpaper theme & jump-to-bottom state
@@ -452,6 +476,7 @@ export function ChatRoomScreen({
     !memePickerOpen &&
     !viewerMedia &&
     !selectedMsg &&
+    !reactionPickerMsg &&
     !selectMode;
 
   const swipeBackResponder = useSwipeBack(() => {
@@ -1449,13 +1474,20 @@ export function ChatRoomScreen({
         message={selectedMsg}
         anchor={selectedAnchor}
         theme={theme}
-        reactions={QUICK_REACTIONS}
+        reactions={quickReactions}
         keyboardBottomOffset={Platform.OS === 'android' ? androidKbOffset : keyboardOpen ? keyboardHeight : 0}
         onClose={closeMessageMenu}
         onReact={(emoji) => {
           const msg = selectedMsg;
           closeMessageMenu();
           if (msg) onReactMessage?.(msg, emoji);
+        }}
+        onOpenMoreReactions={() => {
+          const msg = selectedMsg;
+          closeMessageMenu();
+          if (msg) {
+            setTimeout(() => setReactionPickerMsg(msg), 120);
+          }
         }}
         actions={
           selectedMsg
@@ -1524,6 +1556,30 @@ export function ChatRoomScreen({
               ]
             : []
         }
+      />
+
+      {/* Full Emoji Picker for Custom Reaction (+ replaces only the last slot) */}
+      <FullEmojiPicker
+        open={Boolean(reactionPickerMsg)}
+        theme={theme}
+        onClose={() => setReactionPickerMsg(null)}
+        onSelectEmoji={(emoji) => {
+          const targetMsg = reactionPickerMsg;
+          setReactionPickerMsg(null);
+          if (!emoji) return;
+          setQuickReactions((prev) => {
+            const next = replaceLastReaction(prev, emoji);
+            if (next !== prev) {
+              AsyncStorage.setItem(QUICK_REACTIONS_STORAGE_KEY, JSON.stringify(next)).catch(
+                () => {}
+              );
+            }
+            return next;
+          });
+          if (targetMsg) {
+            onReactMessage?.(targetMsg, emoji);
+          }
+        }}
       />
 
       {/* Reply Preview */}
