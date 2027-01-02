@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
+  Animated,
+  BackHandler,
   Image,
-  Modal,
   PanResponder,
   Pressable,
   StyleSheet,
@@ -32,42 +33,73 @@ function getTouchDistance(touches) {
   return Math.sqrt(dx * dx + dy * dy);
 }
 
-function ValueSlider({
-  label,
-  valueLabel,
+const EDITOR_TABS = [
+  { id: 'opacity', label: 'Opacity', icon: 'contrast-outline' },
+  { id: 'dim', label: 'Wash', icon: 'color-filter-outline' },
+  { id: 'zoom', label: 'Zoom', icon: 'scan-outline' },
+];
+
+const QUICK_PRESETS = {
+  opacity: [
+    { label: '40%', value: 0.4 },
+    { label: '65%', value: 0.65 },
+    { label: '85%', value: 0.85 },
+    { label: '100%', value: 1 },
+  ],
+  dim: [
+    { label: '0%', value: 0 },
+    { label: '20%', value: 0.2 },
+    { label: '40%', value: 0.4 },
+    { label: '60%', value: 0.6 },
+  ],
+  zoom: [
+    { label: '1×', value: 1 },
+    { label: '1.5×', value: 1.5 },
+    { label: '2×', value: 2 },
+    { label: '3×', value: 3 },
+  ],
+};
+
+function SmoothSlider({
   value,
   min,
   max,
   step = 0.01,
   theme,
   onChange,
-  showSteppers = false,
-  stepperDelta = 0.15,
+  onInteract,
 }) {
+  const trackRef = useRef(null);
   const trackWidthRef = useRef(0);
   const trackPageXRef = useRef(0);
-  const trackRef = useRef(null);
-  const [panHandlers, setPanHandlers] = useState({});
   const onChangeRef = useRef(onChange);
+  const onInteractRef = useRef(onInteract);
+  const [panHandlers, setPanHandlers] = useState({});
 
   useEffect(() => {
     onChangeRef.current = onChange;
-  }, [onChange]);
-
-  const updateFromPageX = (pageX) => {
-    const w = trackWidthRef.current;
-    if (w <= 0) return;
-    const ratio = clamp((pageX - trackPageXRef.current) / w, 0, 1);
-    const rawVal = min + ratio * (max - min);
-    const snapped = Math.round(rawVal / step) * step;
-    onChangeRef.current?.(clamp(Number(snapped.toFixed(3)), min, max));
-  };
+    onInteractRef.current = onInteract;
+  }, [onChange, onInteract]);
 
   useEffect(() => {
+    const updateFromPageX = (pageX) => {
+      const w = trackWidthRef.current;
+      if (w <= 0) return;
+      const ratio = clamp((pageX - trackPageXRef.current) / w, 0, 1);
+      const rawVal = min + ratio * (max - min);
+      const snapped = Math.round(rawVal / step) * step;
+      onChangeRef.current?.(clamp(Number(snapped.toFixed(3)), min, max));
+    };
+
     const responder = PanResponder.create({
       onStartShouldSetPanResponder: () => true,
+      onStartShouldSetPanResponderCapture: () => true,
       onMoveShouldSetPanResponder: () => true,
+      onMoveShouldSetPanResponderCapture: () => true,
+      onPanResponderTerminationRequest: () => false,
+      onShouldBlockNativeResponder: () => true,
       onPanResponderGrant: (evt) => {
+        onInteractRef.current?.();
         const px = evt.nativeEvent.pageX;
         if (trackRef.current && typeof trackRef.current.measureInWindow === 'function') {
           trackRef.current.measureInWindow((x, _y, width) => {
@@ -87,76 +119,48 @@ function ValueSlider({
     });
     const t = setTimeout(() => setPanHandlers(responder.panHandlers), 0);
     return () => clearTimeout(t);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [min, max, step]);
 
   const ratio = max > min ? clamp((value - min) / (max - min), 0, 1) : 0;
+  const pct = `${Math.round(ratio * 1000) / 10}%`;
 
   return (
-    <View style={styles.sliderBlock}>
-      <View style={styles.sliderHeader}>
-        <Text style={[styles.sliderLabel, { color: theme.ink }]}>{label}</Text>
-        <Text style={[styles.sliderValue, { color: theme.accentInk }]}>{valueLabel}</Text>
-      </View>
-      <View style={styles.sliderRow}>
-        {showSteppers && (
-          <Pressable
-            onPress={() => onChange?.(clamp(Number((value - stepperDelta).toFixed(2)), min, max))}
-            style={[styles.stepBtn, { borderColor: theme.line, backgroundColor: theme.surface2 }]}
-            hitSlop={6}
-            accessibilityLabel={`Decrease ${label}`}
-          >
-            <Ionicons name="remove" size={14} color={theme.ink} />
-          </Pressable>
-        )}
+    <View
+      ref={trackRef}
+      onLayout={(e) => {
+        trackWidthRef.current = e.nativeEvent.layout.width;
+        trackRef.current?.measureInWindow?.((x, _y, width) => {
+          if (width > 0) {
+            trackPageXRef.current = x;
+            trackWidthRef.current = width;
+          }
+        });
+      }}
+      style={styles.sliderHitArea}
+      {...panHandlers}
+    >
+      <View style={[styles.sliderTrack, { backgroundColor: theme.lineStrong || theme.line }]}>
         <View
-          ref={trackRef}
-          onLayout={(e) => {
-            trackWidthRef.current = e.nativeEvent.layout.width;
-            trackRef.current?.measureInWindow?.((x, _y, width) => {
-              if (width > 0) {
-                trackPageXRef.current = x;
-                trackWidthRef.current = width;
-              }
-            });
-          }}
-          style={styles.sliderHitArea}
-          {...panHandlers}
-        >
-          <View style={[styles.sliderTrack, { backgroundColor: theme.lineStrong || theme.line }]}>
-            <View
-              style={[
-                styles.sliderFill,
-                {
-                  width: `${Math.round(ratio * 1000) / 10}%`,
-                  backgroundColor: theme.accent,
-                },
-              ]}
-            />
-          </View>
-          <View
-            pointerEvents="none"
-            style={[
-              styles.sliderThumb,
-              {
-                left: `${Math.round(ratio * 1000) / 10}%`,
-                backgroundColor: theme.surface,
-                borderColor: theme.accent,
-              },
-            ]}
-          />
-        </View>
-        {showSteppers && (
-          <Pressable
-            onPress={() => onChange?.(clamp(Number((value + stepperDelta).toFixed(2)), min, max))}
-            style={[styles.stepBtn, { borderColor: theme.line, backgroundColor: theme.surface2 }]}
-            hitSlop={6}
-            accessibilityLabel={`Increase ${label}`}
-          >
-            <Ionicons name="add" size={14} color={theme.ink} />
-          </Pressable>
-        )}
+          style={[
+            styles.sliderFill,
+            {
+              width: pct,
+              backgroundColor: theme.accent,
+            },
+          ]}
+        />
       </View>
+      <View
+        pointerEvents="none"
+        style={[
+          styles.sliderThumb,
+          {
+            left: pct,
+            backgroundColor: '#FFFFFF',
+            borderColor: theme.accent,
+          },
+        ]}
+      />
     </View>
   );
 }
@@ -171,6 +175,7 @@ function WallpaperPreviewInner({
   onApply,
 }) {
   const insets = useSafeAreaInsets();
+  const [enterAnim] = useState(() => new Animated.Value(0));
   const [scale, setScale] = useState(
     clamp(initialSettings?.imageScale ?? 1, WALLPAPER_MIN_SCALE, WALLPAPER_MAX_SCALE)
   );
@@ -185,12 +190,14 @@ function WallpaperPreviewInner({
     clamp(initialSettings?.imageOpacity ?? 1, WALLPAPER_MIN_OPACITY, WALLPAPER_MAX_OPACITY)
   );
   const [dimOpacity, setDimOpacity] = useState(
-    clamp(initialSettings?.dimOpacity ?? 0.28, WALLPAPER_MIN_DIM, WALLPAPER_MAX_DIM)
+    clamp(initialSettings?.dimOpacity ?? 0.24, WALLPAPER_MIN_DIM, WALLPAPER_MAX_DIM)
   );
+  const [activeTab, setActiveTab] = useState('opacity');
   const [applyScope, setApplyScope] = useState('chat');
   const [stageSize, setStageSize] = useState({ width: 0, height: 0 });
   const [imgLoading, setImgLoading] = useState(Boolean(initialSettings?.imageUri));
   const [imgError, setImgError] = useState(false);
+  const [hasInteracted, setHasInteracted] = useState(false);
   const [panHandlers, setPanHandlers] = useState({});
 
   const imageUri = initialSettings?.imageUri || '';
@@ -200,6 +207,28 @@ function WallpaperPreviewInner({
   );
   const isDarkSurface = String(theme.canvas || '').toLowerCase() < '#888888';
   const myBubbleBg = initialSettings?.bubbleColor || theme.bubbleMeBg;
+  const isModified =
+    scale > 1.01 ||
+    Math.abs(pan.panX) > 0.005 ||
+    Math.abs(pan.panY) > 0.005 ||
+    Math.abs(imageOpacity - 1) > 0.01 ||
+    Math.abs(dimOpacity - 0.24) > 0.01;
+
+  useEffect(() => {
+    Animated.timing(enterAnim, {
+      toValue: 1,
+      duration: 210,
+      useNativeDriver: true,
+    }).start();
+  }, [enterAnim]);
+
+  useEffect(() => {
+    const sub = BackHandler.addEventListener('hardwareBackPress', () => {
+      onCancel?.();
+      return true;
+    });
+    return () => sub.remove();
+  }, [onCancel]);
 
   const gestureRef = useRef({
     scale: clamp(initialSettings?.imageScale ?? 1, WALLPAPER_MIN_SCALE, WALLPAPER_MAX_SCALE),
@@ -232,6 +261,7 @@ function WallpaperPreviewInner({
       onStartShouldSetPanResponder: () => true,
       onMoveShouldSetPanResponder: (_evt, gs) =>
         gs.numberActiveTouches >= 2 || Math.abs(gs.dx) > 2 || Math.abs(gs.dy) > 2,
+      onPanResponderTerminationRequest: () => false,
       onPanResponderGrant: (evt) => {
         const g = gestureRef.current;
         const touches = evt.nativeEvent.touches || [];
@@ -261,6 +291,7 @@ function WallpaperPreviewInner({
             g.startPanY = g.panY;
             return;
           }
+          setHasInteracted(true);
           const nextScale = clamp(
             g.startScale * (dist / g.startDist),
             WALLPAPER_MIN_SCALE,
@@ -274,11 +305,9 @@ function WallpaperPreviewInner({
           setPan(clamped);
           return;
         }
-        if (g.isPinching) {
-          // Transitioning from 2 fingers to 1 — keep current state smoothly.
-          return;
-        }
+        if (g.isPinching) return;
         if (g.scale > 1.005) {
+          setHasInteracted(true);
           const nextPanX = g.startPanX + gs.dx / g.stageW;
           const nextPanY = g.startPanY + gs.dy / g.stageH;
           const clamped = clampWallpaperPan(nextPanX, nextPanY, g.scale);
@@ -290,12 +319,13 @@ function WallpaperPreviewInner({
       onPanResponderRelease: (_evt, gs) => {
         const g = gestureRef.current;
         g.isPinching = false;
-        // Double-tap to toggle zoom between 1.0x and 1.8x
         if (Math.abs(gs.dx) < 6 && Math.abs(gs.dy) < 6) {
           const now = Date.now();
           if (now - g.lastTapMs < 280) {
+            setHasInteracted(true);
             const nextScale = g.scale > 1.15 ? 1 : 1.8;
-            const nextPan = nextScale === 1 ? { panX: 0, panY: 0 } : clampWallpaperPan(g.panX, g.panY, nextScale);
+            const nextPan =
+              nextScale === 1 ? { panX: 0, panY: 0 } : clampWallpaperPan(g.panX, g.panY, nextScale);
             g.scale = nextScale;
             g.panX = nextPan.panX;
             g.panY = nextPan.panY;
@@ -308,7 +338,8 @@ function WallpaperPreviewInner({
         }
       },
     });
-    setPanHandlers(responder.panHandlers);
+    const t = setTimeout(() => setPanHandlers(responder.panHandlers), 0);
+    return () => clearTimeout(t);
   }, [resolvedUri]);
 
   const handleScaleChange = (nextVal) => {
@@ -322,7 +353,7 @@ function WallpaperPreviewInner({
     setScale(1);
     setPan({ panX: 0, panY: 0 });
     setImageOpacity(1);
-    setDimOpacity(0.28);
+    setDimOpacity(0.24);
   };
 
   const transform = getWallpaperTransform(
@@ -338,8 +369,8 @@ function WallpaperPreviewInner({
         ...initialSettings,
         imageUri,
         imageScale: Number(scale.toFixed(3)),
-        imagePanX: Number(pan.panX.toFixed(4)),
-        imagePanY: Number(pan.panY.toFixed(4)),
+        imagePanX: Number(pan.panX.toFixed(4)) || 0,
+        imagePanY: Number(pan.panY.toFixed(4)) || 0,
         imageOpacity: Number(imageOpacity.toFixed(3)),
         dimOpacity: Number(dimOpacity.toFixed(3)),
         dimLevel,
@@ -348,50 +379,50 @@ function WallpaperPreviewInner({
     );
   };
 
-  return (
-    <View style={[styles.container, { backgroundColor: theme.canvas }]}>
-      {/* Top Preview Header */}
-      <View
-        style={[
-          styles.header,
-          {
-            paddingTop: Math.max(insets.top, 12) + 6,
-            backgroundColor: theme.surface,
-            borderBottomColor: theme.line,
-          },
-        ]}
-      >
-        <Pressable
-          onPress={onCancel}
-          style={[styles.circleBtn, { borderColor: theme.line, backgroundColor: theme.surface2 }]}
-          accessibilityLabel="Cancel wallpaper preview"
-        >
-          <Ionicons name="arrow-back" size={19} color={theme.ink} />
-        </Pressable>
-        <View style={{ flex: 1 }}>
-          <Text style={[styles.headerTitle, { color: theme.ink }]} numberOfLines={1}>
-            Wallpaper preview
-          </Text>
-          <Text style={[styles.headerSub, { color: theme.muted }]} numberOfLines={1}>
-            {contactName ? `Preview for ${contactName}` : 'Adjust zoom, opacity & tint'}
-          </Text>
-        </View>
-        <Pressable
-          onPress={handleReset}
-          style={[styles.resetPill, { borderColor: theme.line, backgroundColor: 'transparent' }]}
-          accessibilityLabel="Reset wallpaper adjustments"
-        >
-          <Ionicons name="refresh-outline" size={14} color={theme.muted} />
-          <Text style={[styles.resetText, { color: theme.muted }]}>Reset</Text>
-        </Pressable>
-      </View>
+  const chromeBg = isDarkSurface ? 'rgba(18,20,28,0.78)' : 'rgba(255,255,255,0.88)';
+  const chromeBorder = isDarkSurface ? 'rgba(255,255,255,0.14)' : 'rgba(15,23,42,0.09)';
 
-      {/* Interactive Live Chat Stage */}
+  const sliderConfig =
+    activeTab === 'opacity'
+      ? {
+          value: imageOpacity,
+          min: WALLPAPER_MIN_OPACITY,
+          max: WALLPAPER_MAX_OPACITY,
+          step: 0.01,
+          label: `${Math.round(imageOpacity * 100)}%`,
+          onChange: setImageOpacity,
+        }
+      : activeTab === 'dim'
+        ? {
+            value: dimOpacity,
+            min: WALLPAPER_MIN_DIM,
+            max: WALLPAPER_MAX_DIM,
+            step: 0.01,
+            label: `${Math.round(dimOpacity * 100)}%`,
+            onChange: setDimOpacity,
+          }
+        : {
+            value: scale,
+            min: WALLPAPER_MIN_SCALE,
+            max: WALLPAPER_MAX_SCALE,
+            step: 0.05,
+            label: `${scale.toFixed(scale % 1 === 0 ? 0 : 1)}×`,
+            onChange: handleScaleChange,
+          };
+
+  return (
+    <Animated.View
+      style={[
+        styles.overlayRoot,
+        {
+          backgroundColor: presetColor || theme.canvas,
+          opacity: enterAnim,
+        },
+      ]}
+    >
+      {/* Full-bleed Wallpaper Stage */}
       <View
-        style={[
-          styles.stage,
-          { backgroundColor: presetColor || theme.canvas },
-        ]}
+        style={styles.stage}
         onLayout={(e) => {
           const { width, height } = e.nativeEvent.layout;
           if (width > 0 && height > 0) {
@@ -428,7 +459,7 @@ function WallpaperPreviewInner({
           />
         )}
 
-        {/* Dim / Wash Overlay */}
+        {/* Wash / Dim Overlay */}
         {Boolean(resolvedUri) && !imgError && dimOpacity > 0 && (
           <View
             pointerEvents="none"
@@ -454,53 +485,73 @@ function WallpaperPreviewInner({
             <View
               style={[
                 styles.errorCard,
-                { backgroundColor: theme.surface, borderColor: theme.line },
+                { backgroundColor: chromeBg, borderColor: chromeBorder },
               ]}
             >
-              <Ionicons name="alert-circle-outline" size={26} color="#EF4444" />
+              <Ionicons name="image-outline" size={26} color="#EF4444" />
               <Text style={[styles.errorTitle, { color: theme.ink }]}>
-                Could not load image
+                Could not load photo
               </Text>
               <Text style={[styles.errorSub, { color: theme.muted }]}>
-                Please go back and pick another photo from your gallery.
+                Go back and choose another image from your gallery.
               </Text>
             </View>
           </View>
         )}
+      </View>
 
-        {/* Gesture Hint Pill */}
-        {Boolean(resolvedUri) && !imgError && (
-          <View pointerEvents="none" style={styles.hintWrap}>
-            <View
-              style={[
-                styles.hintPill,
-                {
-                  backgroundColor: isDarkSurface
-                    ? 'rgba(15,17,24,0.72)'
-                    : 'rgba(255,255,255,0.82)',
-                  borderColor: theme.line,
-                },
-              ]}
-            >
-              <Ionicons name="move-outline" size={13} color={theme.ink} />
-              <Text style={[styles.hintText, { color: theme.ink }]}>
-                Pinch to zoom · Drag to position · Double-tap
-              </Text>
-            </View>
-          </View>
-        )}
+      {/* Minimal Floating Top Controls */}
+      <View
+        pointerEvents="box-none"
+        style={[styles.topBar, { paddingTop: Math.max(insets.top, 12) + 6 }]}
+      >
+        <Pressable
+          onPress={onCancel}
+          style={[styles.frostedCircle, { backgroundColor: chromeBg, borderColor: chromeBorder }]}
+          accessibilityLabel="Close wallpaper preview"
+        >
+          <Ionicons name="arrow-back" size={20} color={theme.ink} />
+        </Pressable>
 
-        {/* Live Sample Chat Bubbles */}
-        <View pointerEvents="none" style={styles.sampleWrap}>
+        <View
+          style={[
+            styles.titlePill,
+            { backgroundColor: chromeBg, borderColor: chromeBorder },
+          ]}
+        >
+          <Text style={[styles.titleText, { color: theme.ink }]} numberOfLines={1}>
+            {contactName || 'Wallpaper'}
+          </Text>
+        </View>
+
+        <Pressable
+          onPress={handleReset}
+          disabled={!isModified}
+          style={[
+            styles.frostedCircle,
+            {
+              backgroundColor: chromeBg,
+              borderColor: isModified ? theme.accentBorder : chromeBorder,
+              opacity: isModified ? 1 : 0.45,
+            },
+          ]}
+          accessibilityLabel="Reset adjustments"
+        >
+          <Ionicons name="refresh-outline" size={18} color={isModified ? theme.accentInk : theme.ink} />
+        </Pressable>
+      </View>
+
+      {/* Live Sample Chat Bubbles + Floating Editor Dock */}
+      <View
+        pointerEvents="box-none"
+        style={[styles.bottomOverlay, { paddingBottom: Math.max(insets.bottom, 12) + 4 }]}
+      >
+        {/* Realistic Chat Preview */}
+        <View pointerEvents="none" style={styles.sampleChat}>
           <View
             style={[
               styles.datePill,
-              {
-                backgroundColor: isDarkSurface
-                  ? 'rgba(15,17,24,0.72)'
-                  : 'rgba(255,255,255,0.82)',
-                borderColor: theme.line,
-              },
+              { backgroundColor: chromeBg, borderColor: chromeBorder },
             ]}
           >
             <Text style={[styles.dateText, { color: theme.muted }]}>Today</Text>
@@ -511,159 +562,232 @@ function WallpaperPreviewInner({
               styles.bubbleThem,
               {
                 backgroundColor: theme.bubbleThemBg || theme.surface,
-                borderColor: theme.line,
+                borderColor: chromeBorder,
               },
             ]}
           >
             <Text style={[styles.bubbleText, { color: theme.ink }]}>
-              How does this wallpaper look? ✨
+              How does this background look?
             </Text>
             <Text style={[styles.bubbleTime, { color: theme.muted }]}>9:41 AM</Text>
           </View>
 
           <View style={[styles.bubbleMe, { backgroundColor: myBubbleBg }]}>
-            <Text style={[styles.bubbleText, { color: '#ffffff' }]}>
-              Super clean! Easy to read and great vibe.
+            <Text style={[styles.bubbleText, { color: '#FFFFFF' }]}>
+              So clean — super easy to read.
             </Text>
             <View style={styles.meMeta}>
               <Text style={[styles.bubbleTime, { color: 'rgba(255,255,255,0.82)' }]}>
                 9:42 AM
               </Text>
-              <Ionicons name="checkmark-done" size={14} color="rgba(255,255,255,0.9)" />
+              <Ionicons name="checkmark-done" size={13} color="rgba(255,255,255,0.92)" />
             </View>
+          </View>
+
+          {Boolean(resolvedUri) && !imgError && !hasInteracted && (
+            <View style={styles.hintRow}>
+              <View
+                style={[
+                  styles.hintChip,
+                  { backgroundColor: chromeBg, borderColor: chromeBorder },
+                ]}
+              >
+                <Ionicons name="hand-left-outline" size={12} color={theme.muted} />
+                <Text style={[styles.hintText, { color: theme.muted }]}>
+                  Pinch to zoom · Drag · Double-tap
+                </Text>
+              </View>
+            </View>
+          )}
+        </View>
+
+        {/* Compact Floating Frosted Control Dock */}
+        <View
+          style={[
+            styles.dock,
+            {
+              backgroundColor: chromeBg,
+              borderColor: chromeBorder,
+            },
+          ]}
+        >
+          {Boolean(resolvedUri) && (
+            <>
+              {/* Segmented Tab Strip */}
+              <View style={[styles.tabRow, { backgroundColor: isDarkSurface ? 'rgba(255,255,255,0.06)' : 'rgba(15,23,42,0.05)' }]}>
+                {EDITOR_TABS.map((tab) => {
+                  const active = activeTab === tab.id;
+                  const tabValue =
+                    tab.id === 'opacity'
+                      ? `${Math.round(imageOpacity * 100)}%`
+                      : tab.id === 'dim'
+                        ? `${Math.round(dimOpacity * 100)}%`
+                        : `${scale.toFixed(scale % 1 === 0 ? 0 : 1)}×`;
+                  return (
+                    <Pressable
+                      key={tab.id}
+                      onPress={() => setActiveTab(tab.id)}
+                      style={[
+                        styles.tabBtn,
+                        active && {
+                          backgroundColor: isDarkSurface ? 'rgba(255,255,255,0.14)' : '#FFFFFF',
+                          borderColor: chromeBorder,
+                          borderWidth: StyleSheet.hairlineWidth,
+                        },
+                      ]}
+                    >
+                      <Ionicons
+                        name={tab.icon}
+                        size={14}
+                        color={active ? theme.ink : theme.muted}
+                      />
+                      <Text
+                        style={[
+                          styles.tabLabel,
+                          {
+                            color: active ? theme.ink : theme.muted,
+                            fontFamily: active ? FONTS.bold : FONTS.medium,
+                          },
+                        ]}
+                      >
+                        {tab.label}
+                      </Text>
+                      <Text
+                        style={[
+                          styles.tabVal,
+                          { color: active ? theme.accentInk : theme.muted },
+                        ]}
+                      >
+                        {tabValue}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+              </View>
+
+              {/* Active Slider */}
+              <View style={styles.sliderWrap}>
+                <SmoothSlider
+                  value={sliderConfig.value}
+                  min={sliderConfig.min}
+                  max={sliderConfig.max}
+                  step={sliderConfig.step}
+                  theme={theme}
+                  onChange={sliderConfig.onChange}
+                  onInteract={() => setHasInteracted(true)}
+                />
+                <View style={styles.presetRow}>
+                  {QUICK_PRESETS[activeTab].map((p) => {
+                    const selected = Math.abs(sliderConfig.value - p.value) < 0.025;
+                    return (
+                      <Pressable
+                        key={p.label}
+                        onPress={() => {
+                          setHasInteracted(true);
+                          sliderConfig.onChange(p.value);
+                        }}
+                        style={[
+                          styles.presetPill,
+                          {
+                            borderColor: selected ? theme.accentBorder : 'transparent',
+                            backgroundColor: selected
+                              ? theme.accentSoft
+                              : isDarkSurface
+                                ? 'rgba(255,255,255,0.06)'
+                                : 'rgba(15,23,42,0.045)',
+                          },
+                        ]}
+                      >
+                        <Text
+                          style={[
+                            styles.presetPillText,
+                            {
+                              color: selected ? theme.accentInk : theme.muted,
+                              fontFamily: selected ? FONTS.bold : FONTS.medium,
+                            },
+                          ]}
+                        >
+                          {p.label}
+                        </Text>
+                      </Pressable>
+                    );
+                  })}
+                </View>
+              </View>
+            </>
+          )}
+
+          {/* Scope Toggle + Primary CTA */}
+          <View style={styles.footerRow}>
+            <View
+              style={[
+                styles.scopeTrack,
+                {
+                  backgroundColor: isDarkSurface
+                    ? 'rgba(255,255,255,0.06)'
+                    : 'rgba(15,23,42,0.055)',
+                },
+              ]}
+            >
+              {[
+                { id: 'chat', label: 'This chat' },
+                { id: 'all', label: 'All chats' },
+              ].map((opt) => {
+                const active = applyScope === opt.id;
+                return (
+                  <Pressable
+                    key={opt.id}
+                    onPress={() => setApplyScope(opt.id)}
+                    style={[
+                      styles.scopeBtn,
+                      active && {
+                        backgroundColor: isDarkSurface ? 'rgba(255,255,255,0.16)' : '#FFFFFF',
+                        borderColor: chromeBorder,
+                        borderWidth: StyleSheet.hairlineWidth,
+                      },
+                    ]}
+                  >
+                    <Text
+                      style={[
+                        styles.scopeText,
+                        {
+                          color: active ? theme.ink : theme.muted,
+                          fontFamily: active ? FONTS.bold : FONTS.medium,
+                        },
+                      ]}
+                    >
+                      {opt.label}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </View>
+
+            <Pressable
+              disabled={imgError}
+              onPress={handleSave}
+              style={({ pressed }) => [
+                styles.applyBtn,
+                {
+                  backgroundColor: theme.accent,
+                  opacity: imgError ? 0.45 : pressed ? 0.88 : 1,
+                },
+              ]}
+            >
+              <Ionicons name="checkmark" size={17} color="#FFFFFF" />
+              <Text style={styles.applyText}>Apply</Text>
+            </Pressable>
           </View>
         </View>
       </View>
-
-      {/* Bottom Controls Panel */}
-      <View
-        style={[
-          styles.controlsPanel,
-          {
-            backgroundColor: theme.surface,
-            borderTopColor: theme.line,
-            paddingBottom: Math.max(insets.bottom, 14),
-          },
-        ]}
-      >
-        {Boolean(resolvedUri) && (
-          <ValueSlider
-            label="Zoom"
-            valueLabel={`${Math.round(scale * 100)}%`}
-            value={scale}
-            min={WALLPAPER_MIN_SCALE}
-            max={WALLPAPER_MAX_SCALE}
-            step={0.05}
-            theme={theme}
-            onChange={handleScaleChange}
-            showSteppers
-            stepperDelta={0.2}
-          />
-        )}
-
-        {Boolean(resolvedUri) && (
-          <ValueSlider
-            label="Wallpaper opacity"
-            valueLabel={`${Math.round(imageOpacity * 100)}%`}
-            value={imageOpacity}
-            min={WALLPAPER_MIN_OPACITY}
-            max={WALLPAPER_MAX_OPACITY}
-            step={0.01}
-            theme={theme}
-            onChange={setImageOpacity}
-          />
-        )}
-
-        {Boolean(resolvedUri) && (
-          <ValueSlider
-            label={isDarkSurface ? 'Dark dim overlay' : 'Light wash overlay'}
-            valueLabel={`${Math.round(dimOpacity * 100)}%`}
-            value={dimOpacity}
-            min={WALLPAPER_MIN_DIM}
-            max={WALLPAPER_MAX_DIM}
-            step={0.01}
-            theme={theme}
-            onChange={setDimOpacity}
-          />
-        )}
-
-        {/* Scope Selector */}
-        <View style={styles.scopeRow}>
-          {[
-            { id: 'chat', label: 'This chat' },
-            { id: 'all', label: 'All chats' },
-          ].map((opt) => {
-            const active = applyScope === opt.id;
-            return (
-              <Pressable
-                key={opt.id}
-                onPress={() => setApplyScope(opt.id)}
-                style={[
-                  styles.scopeChip,
-                  {
-                    borderColor: active ? theme.accent : theme.line,
-                    backgroundColor: active ? theme.accentSoft : 'transparent',
-                  },
-                ]}
-              >
-                <Ionicons
-                  name={opt.id === 'all' ? 'chatbubbles-outline' : 'chatbubble-outline'}
-                  size={14}
-                  color={active ? theme.accentInk : theme.muted}
-                />
-                <Text
-                  style={[
-                    styles.scopeText,
-                    {
-                      color: active ? theme.accentInk : theme.muted,
-                      fontFamily: active ? FONTS.bold : FONTS.medium,
-                    },
-                  ]}
-                >
-                  {opt.label}
-                </Text>
-              </Pressable>
-            );
-          })}
-        </View>
-
-        {/* Actions */}
-        <View style={styles.actionRow}>
-          <Pressable
-            onPress={onCancel}
-            style={[
-              styles.actionBtn,
-              {
-                borderColor: theme.line,
-                backgroundColor: 'transparent',
-                flex: 0.42,
-              },
-            ]}
-          >
-            <Text style={[styles.actionText, { color: theme.ink }]}>Cancel</Text>
-          </Pressable>
-          <Pressable
-            disabled={imgError}
-            onPress={handleSave}
-            style={[
-              styles.actionBtn,
-              {
-                borderColor: theme.accentBorder,
-                backgroundColor: theme.accentSoft,
-                flex: 0.58,
-                opacity: imgError ? 0.45 : 1,
-              },
-            ]}
-          >
-            <Ionicons name="checkmark-circle-outline" size={17} color={theme.accentInk} />
-            <Text style={[styles.actionText, { color: theme.accentInk }]}>Set wallpaper</Text>
-          </Pressable>
-        </View>
-      </View>
-    </View>
+    </Animated.View>
   );
 }
 
+/**
+ * In-tree full-screen overlay (not a nested Android Modal) so adjusting sliders
+ * or pressing back never triggers nested-modal dismissal or parent swipe-back.
+ */
 export function WallpaperPreviewModal({
   visible,
   previewKey,
@@ -675,74 +799,30 @@ export function WallpaperPreviewModal({
   onCancel,
   onApply,
 }) {
+  if (!visible) return null;
   return (
-    <Modal
-      visible={visible}
-      animationType="slide"
-      presentationStyle="fullScreen"
-      onRequestClose={onCancel}
-    >
-      {visible && (
-        <WallpaperPreviewInner
-          key={previewKey || initialSettings?.imageUri || initialSettings?.presetId || 'preview'}
-          theme={theme}
-          apiUrl={apiUrl}
-          contactName={contactName}
-          initialSettings={initialSettings}
-          presetColor={presetColor}
-          onCancel={onCancel}
-          onApply={onApply}
-        />
-      )}
-    </Modal>
+    <WallpaperPreviewInner
+      key={previewKey || initialSettings?.imageUri || initialSettings?.presetId || 'preview'}
+      theme={theme}
+      apiUrl={apiUrl}
+      contactName={contactName}
+      initialSettings={initialSettings}
+      presetColor={presetColor}
+      onCancel={onCancel}
+      onApply={onApply}
+    />
   );
 }
 
 const styles = StyleSheet.create({
-  container: { flex: 1 },
-  header: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
-    paddingHorizontal: 14,
-    paddingBottom: 12,
-    borderBottomWidth: 1,
-  },
-  circleBtn: {
-    width: 36,
-    height: 36,
-    borderRadius: 18,
-    borderWidth: 1,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  headerTitle: {
-    fontSize: 15.5,
-    fontFamily: FONTS.displayBold,
-  },
-  headerSub: {
-    fontSize: 12,
-    fontFamily: FONTS.regular,
-    marginTop: 1,
-  },
-  resetPill: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 5,
-    paddingHorizontal: 10,
-    paddingVertical: 6,
-    borderRadius: 999,
-    borderWidth: 1,
-  },
-  resetText: {
-    fontSize: 12,
-    fontFamily: FONTS.semibold,
+  overlayRoot: {
+    ...StyleSheet.absoluteFillObject,
+    zIndex: 999,
+    elevation: 30,
   },
   stage: {
-    flex: 1,
+    ...StyleSheet.absoluteFillObject,
     overflow: 'hidden',
-    position: 'relative',
-    justifyContent: 'flex-end',
   },
   stageImage: {
     position: 'absolute',
@@ -755,88 +835,125 @@ const styles = StyleSheet.create({
     ...StyleSheet.absoluteFillObject,
     alignItems: 'center',
     justifyContent: 'center',
-    paddingHorizontal: 24,
+    paddingHorizontal: 28,
   },
   errorCard: {
     alignItems: 'center',
     gap: 6,
-    padding: 18,
-    borderRadius: 16,
+    padding: 20,
+    borderRadius: 20,
     borderWidth: 1,
-    maxWidth: 280,
+    maxWidth: 270,
   },
   errorTitle: {
-    fontSize: 14,
+    fontSize: 14.5,
     fontFamily: FONTS.bold,
   },
   errorSub: {
-    fontSize: 12,
+    fontSize: 12.5,
     fontFamily: FONTS.regular,
     textAlign: 'center',
+    lineHeight: 18,
   },
-  hintWrap: {
+  topBar: {
     position: 'absolute',
-    top: 12,
+    top: 0,
     left: 0,
     right: 0,
-    alignItems: 'center',
-  },
-  hintPill: {
+    paddingHorizontal: 14,
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 6,
-    paddingHorizontal: 12,
-    paddingVertical: 6,
+    justifyContent: 'space-between',
+    gap: 10,
+  },
+  frostedCircle: {
+    width: 40,
+    height: 40,
+    borderRadius: 20,
+    borderWidth: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 3 },
+    shadowOpacity: 0.1,
+    shadowRadius: 8,
+    elevation: 4,
+  },
+  titlePill: {
+    maxWidth: '58%',
+    paddingHorizontal: 16,
+    paddingVertical: 8,
     borderRadius: 999,
     borderWidth: 1,
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 3 },
+    shadowOpacity: 0.08,
+    shadowRadius: 8,
+    elevation: 3,
   },
-  hintText: {
-    fontSize: 11.5,
-    fontFamily: FONTS.medium,
+  titleText: {
+    fontSize: 13.5,
+    fontFamily: FONTS.displayBold,
   },
-  sampleWrap: {
-    paddingHorizontal: 14,
-    paddingBottom: 18,
-    gap: 10,
+  bottomOverlay: {
+    position: 'absolute',
+    left: 0,
+    right: 0,
+    bottom: 0,
+    paddingHorizontal: 12,
+    gap: 12,
+  },
+  sampleChat: {
+    paddingHorizontal: 4,
+    gap: 8,
   },
   datePill: {
     alignSelf: 'center',
-    paddingHorizontal: 12,
-    paddingVertical: 4,
+    paddingHorizontal: 11,
+    paddingVertical: 3.5,
     borderRadius: 999,
     borderWidth: 1,
-    marginBottom: 4,
   },
   dateText: {
-    fontSize: 11,
+    fontSize: 10.5,
     fontFamily: FONTS.semibold,
   },
   bubbleThem: {
     alignSelf: 'flex-start',
-    maxWidth: '78%',
+    maxWidth: '76%',
     paddingHorizontal: 13,
     paddingVertical: 9,
-    borderRadius: 16,
+    borderRadius: 18,
     borderBottomLeftRadius: 5,
     borderWidth: 1,
-    gap: 3,
+    gap: 2,
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.06,
+    shadowRadius: 6,
+    elevation: 2,
   },
   bubbleMe: {
     alignSelf: 'flex-end',
-    maxWidth: '80%',
+    maxWidth: '78%',
     paddingHorizontal: 13,
     paddingVertical: 9,
-    borderRadius: 16,
+    borderRadius: 18,
     borderBottomRightRadius: 5,
-    gap: 3,
+    gap: 2,
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.1,
+    shadowRadius: 6,
+    elevation: 2,
   },
   bubbleText: {
     fontSize: 13.5,
     fontFamily: FONTS.regular,
-    lineHeight: 19,
+    lineHeight: 18,
   },
   bubbleTime: {
-    fontSize: 10.5,
+    fontSize: 10,
     fontFamily: FONTS.regular,
     alignSelf: 'flex-end',
   },
@@ -846,49 +963,67 @@ const styles = StyleSheet.create({
     justifyContent: 'flex-end',
     gap: 4,
   },
-  controlsPanel: {
-    borderTopWidth: 1,
-    paddingHorizontal: 16,
-    paddingTop: 12,
-    gap: 10,
+  hintRow: {
+    alignItems: 'center',
+    marginTop: 2,
   },
-  sliderBlock: {
-    gap: 4,
-  },
-  sliderHeader: {
+  hintChip: {
     flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'space-between',
-  },
-  sliderLabel: {
-    fontSize: 12,
-    fontFamily: FONTS.semibold,
-  },
-  sliderValue: {
-    fontSize: 12,
-    fontFamily: FONTS.bold,
-  },
-  sliderRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
-  },
-  stepBtn: {
-    width: 28,
-    height: 28,
-    borderRadius: 14,
+    gap: 5,
+    paddingHorizontal: 10,
+    paddingVertical: 4.5,
+    borderRadius: 999,
     borderWidth: 1,
+  },
+  hintText: {
+    fontSize: 11,
+    fontFamily: FONTS.medium,
+  },
+  dock: {
+    borderRadius: 24,
+    borderWidth: 1,
+    padding: 12,
+    gap: 10,
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 8 },
+    shadowOpacity: 0.14,
+    shadowRadius: 20,
+    elevation: 10,
+  },
+  tabRow: {
+    flexDirection: 'row',
+    borderRadius: 14,
+    padding: 3,
+    gap: 3,
+  },
+  tabBtn: {
+    flex: 1,
+    flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
+    gap: 4,
+    paddingVertical: 7,
+    borderRadius: 11,
+  },
+  tabLabel: {
+    fontSize: 11.5,
+  },
+  tabVal: {
+    fontSize: 11,
+    fontFamily: FONTS.bold,
+  },
+  sliderWrap: {
+    gap: 6,
+    paddingHorizontal: 2,
   },
   sliderHitArea: {
-    flex: 1,
-    height: 28,
+    height: 30,
     justifyContent: 'center',
     position: 'relative',
   },
   sliderTrack: {
-    height: 5,
+    height: 4.5,
     borderRadius: 3,
     overflow: 'hidden',
   },
@@ -898,46 +1033,71 @@ const styles = StyleSheet.create({
   },
   sliderThumb: {
     position: 'absolute',
-    width: 18,
-    height: 18,
-    borderRadius: 9,
-    marginLeft: -9,
+    width: 20,
+    height: 20,
+    borderRadius: 10,
+    marginLeft: -10,
     borderWidth: 2.5,
     top: 5,
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.18,
+    shadowRadius: 4,
+    elevation: 4,
   },
-  scopeRow: {
+  presetRow: {
     flexDirection: 'row',
-    gap: 8,
-    marginTop: 2,
-  },
-  scopeChip: {
-    flex: 1,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
     gap: 6,
-    height: 36,
-    borderRadius: 12,
+  },
+  presetPill: {
+    flex: 1,
+    alignItems: 'center',
+    paddingVertical: 5,
+    borderRadius: 999,
     borderWidth: 1,
   },
-  scopeText: {
-    fontSize: 12.5,
+  presetPillText: {
+    fontSize: 11,
   },
-  actionRow: {
+  footerRow: {
     flexDirection: 'row',
+    alignItems: 'center',
     gap: 10,
     marginTop: 2,
   },
-  actionBtn: {
+  scopeTrack: {
+    flex: 1,
+    flexDirection: 'row',
+    borderRadius: 999,
+    padding: 3,
+    gap: 2,
+  },
+  scopeBtn: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingVertical: 8,
+    borderRadius: 999,
+  },
+  scopeText: {
+    fontSize: 12,
+  },
+  applyBtn: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    gap: 6,
-    height: 44,
-    borderRadius: 14,
-    borderWidth: 1,
+    gap: 5,
+    paddingHorizontal: 20,
+    height: 38,
+    borderRadius: 999,
+    shadowColor: '#1D9BF0',
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.28,
+    shadowRadius: 8,
+    elevation: 4,
   },
-  actionText: {
+  applyText: {
+    color: '#FFFFFF',
     fontSize: 13.5,
     fontFamily: FONTS.bold,
   },

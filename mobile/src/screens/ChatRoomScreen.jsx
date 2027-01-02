@@ -222,14 +222,11 @@ export function ChatRoomScreen({
     setThemeSheetOpen(false);
     const normalizedDraft = normalizeChatTheme(draftSettings);
     const previewKey = `${asset?.uri || normalizedDraft.imageUri || normalizedDraft.presetId}_${Date.now()}`;
-    // Delay opening full-screen modal slightly so Android finishes closing the sheet modal cleanly.
-    setTimeout(() => {
-      setPreviewState({
-        settings: normalizedDraft,
-        asset,
-        key: previewKey,
-      });
-    }, 140);
+    setPreviewState({
+      settings: normalizedDraft,
+      asset,
+      key: previewKey,
+    });
   };
 
   const handleApplyWallpaperPreview = (nextSettings, scope = 'chat') => {
@@ -250,6 +247,7 @@ export function ChatRoomScreen({
       authToken
     ) {
       const targetLocalUri = normalized.imageUri;
+      const targetKey = chatThemeKey;
       const uploadAsset = asset && asset.uri ? asset : { uri: targetLocalUri, mimeType: 'image/jpeg' };
       uploadMediaFile({
         apiUrl,
@@ -258,14 +256,31 @@ export function ChatRoomScreen({
         prefix: 'chat_wallpaper',
         forceVideo: false,
       })
-        .then((uploaded) => {
+        .then(async (uploaded) => {
           if (!uploaded?.url) return;
-          if (activeWallpaperUriRef.current !== targetLocalUri) return;
           const persisted = normalizeChatTheme({ ...normalized, imageUri: uploaded.url });
-          activeWallpaperUriRef.current = persisted.imageUri;
-          setChatTheme(persisted);
-          setWallpaperImgError(false);
-          persistTheme(persisted, scope);
+          const serialized = JSON.stringify(persisted);
+          try {
+            const storedRaw = await AsyncStorage.getItem(targetKey);
+            const stored = storedRaw ? JSON.parse(storedRaw) : null;
+            if (!stored || stored.imageUri === targetLocalUri) {
+              await AsyncStorage.setItem(targetKey, serialized);
+            }
+            if (scope === 'all') {
+              const globalRaw = await AsyncStorage.getItem(GLOBAL_CHAT_THEME_KEY);
+              const globalStored = globalRaw ? JSON.parse(globalRaw) : null;
+              if (!globalStored || globalStored.imageUri === targetLocalUri) {
+                await AsyncStorage.setItem(GLOBAL_CHAT_THEME_KEY, serialized);
+              }
+            }
+          } catch {
+            // ignore storage sync error
+          }
+          if (activeWallpaperUriRef.current === targetLocalUri) {
+            activeWallpaperUriRef.current = persisted.imageUri;
+            setChatTheme(persisted);
+            setWallpaperImgError(false);
+          }
         })
         .catch(() => {
           // Keep local URI working offline if upload fails.
@@ -428,13 +443,24 @@ export function ChatRoomScreen({
   const pendingEmojiOpenRef = useRef(false);
   const typingTimeoutRef = useRef(null);
   const isTypingSentRef = useRef(false);
+  const swipeBackEnabled =
+    !previewState &&
+    !themeSheetOpen &&
+    !menuOpen &&
+    !deleteSheetOpen &&
+    !mediaSheetOpen &&
+    !memePickerOpen &&
+    !viewerMedia &&
+    !selectedMsg &&
+    !selectMode;
+
   const swipeBackResponder = useSwipeBack(() => {
     if (isTypingSentRef.current) {
       isTypingSentRef.current = false;
       onTypingChange?.(false);
     }
     onBack?.();
-  });
+  }, swipeBackEnabled);
 
   useEffect(() => {
     return () => {
@@ -735,6 +761,7 @@ export function ChatRoomScreen({
         };
 
   return (
+    <View style={{ flex: 1 }}>
     <Animated.View
       style={{
         flex: 1,
@@ -1927,25 +1954,6 @@ export function ChatRoomScreen({
         onNotify={onNotify}
       />
 
-      <WallpaperPreviewModal
-        visible={Boolean(previewState)}
-        previewKey={previewState?.key}
-        theme={theme}
-        apiUrl={apiUrl}
-        contactName={isSavedMessages ? 'Saved Messages' : contact?.name || ''}
-        initialSettings={previewState?.settings}
-        presetColor={
-          (() => {
-            const p =
-              CHAT_THEME_PRESETS.find((item) => item.id === previewState?.settings?.presetId) ||
-              CHAT_THEME_PRESETS[0];
-            return isDarkSurface ? p.darkBg : p.lightBg;
-          })()
-        }
-        onCancel={() => setPreviewState(null)}
-        onApply={handleApplyWallpaperPreview}
-      />
-
       <ChatMediaViewer
         item={viewerMedia}
         apiUrl={apiUrl}
@@ -1953,6 +1961,26 @@ export function ChatRoomScreen({
       />
     </RootContainer>
     </Animated.View>
+
+    <WallpaperPreviewModal
+      visible={Boolean(previewState)}
+      previewKey={previewState?.key}
+      theme={theme}
+      apiUrl={apiUrl}
+      contactName={isSavedMessages ? 'Saved Messages' : contact?.name || ''}
+      initialSettings={previewState?.settings}
+      presetColor={
+        (() => {
+          const p =
+            CHAT_THEME_PRESETS.find((item) => item.id === previewState?.settings?.presetId) ||
+            CHAT_THEME_PRESETS[0];
+          return isDarkSurface ? p.darkBg : p.lightBg;
+        })()
+      }
+      onCancel={() => setPreviewState(null)}
+      onApply={handleApplyWallpaperPreview}
+    />
+    </View>
   );
 }
 
