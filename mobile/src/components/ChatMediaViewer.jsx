@@ -6,6 +6,7 @@ import {
   Modal,
   PanResponder,
   Pressable,
+  Share,
   StatusBar,
   StyleSheet,
   Text,
@@ -30,6 +31,7 @@ export function ChatMediaViewer({ item, apiUrl = DEFAULT_API_URL, onClose }) {
     onCloseRef.current = onClose;
   }, [onClose]);
 
+  const [bgProgress] = useState(() => new Animated.Value(0));
   const [openProgress] = useState(() => new Animated.Value(0));
   const [dragY] = useState(() => new Animated.Value(0));
 
@@ -37,14 +39,19 @@ export function ChatMediaViewer({ item, apiUrl = DEFAULT_API_URL, onClose }) {
     if (closingRef.current) return;
     closingRef.current = true;
     Animated.parallel([
+      Animated.timing(bgProgress, {
+        toValue: 0,
+        duration: 165,
+        useNativeDriver: true,
+      }),
       Animated.timing(openProgress, {
         toValue: 0,
-        duration: 185,
+        duration: 165,
         useNativeDriver: true,
       }),
       Animated.timing(dragY, {
-        toValue: Math.max(120, SCREEN_H * 0.25),
-        duration: 185,
+        toValue: Math.max(110, SCREEN_H * 0.22),
+        duration: 165,
         useNativeDriver: true,
       }),
     ]).start(() => {
@@ -65,20 +72,21 @@ export function ChatMediaViewer({ item, apiUrl = DEFAULT_API_URL, onClose }) {
   useEffect(() => {
     const responder = PanResponder.create({
       onMoveShouldSetPanResponder: (_, gs) =>
-        Math.abs(gs.dy) > 12 && Math.abs(gs.dy) > Math.abs(gs.dx) * 1.4,
+        Math.abs(gs.dy) > 10 && Math.abs(gs.dy) > Math.abs(gs.dx) * 1.35,
+      onPanResponderTerminationRequest: () => false,
       onPanResponderMove: (_, gs) => {
         if (gs.dy > -60) {
           dragY.setValue(gs.dy);
         }
       },
       onPanResponderRelease: (_, gs) => {
-        if (gs.dy > 110 || gs.vy > 0.85) {
+        if (gs.dy > 105 || gs.vy > 0.8) {
           animateCloseRef.current?.();
         } else {
           Animated.spring(dragY, {
             toValue: 0,
-            damping: 20,
-            stiffness: 260,
+            damping: 22,
+            stiffness: 280,
             useNativeDriver: true,
           }).start();
         }
@@ -101,14 +109,22 @@ export function ChatMediaViewer({ item, apiUrl = DEFAULT_API_URL, onClose }) {
         setRenderedItem(item);
         setChromeVisible(true);
         dragY.setValue(0);
+        bgProgress.setValue(0);
         openProgress.setValue(0);
-        Animated.spring(openProgress, {
-          toValue: 1,
-          damping: 22,
-          stiffness: 220,
-          mass: 0.85,
-          useNativeDriver: true,
-        }).start();
+        Animated.parallel([
+          Animated.timing(bgProgress, {
+            toValue: 1,
+            duration: 140,
+            useNativeDriver: true,
+          }),
+          Animated.spring(openProgress, {
+            toValue: 1,
+            damping: 22,
+            stiffness: 240,
+            mass: 0.8,
+            useNativeDriver: true,
+          }),
+        ]).start();
       }, 0);
       return () => clearTimeout(t);
     }
@@ -117,11 +133,18 @@ export function ChatMediaViewer({ item, apiUrl = DEFAULT_API_URL, onClose }) {
         setRenderedItem((prev) => {
           if (!prev) return prev;
           closingRef.current = true;
-          Animated.timing(openProgress, {
-            toValue: 0,
-            duration: 180,
-            useNativeDriver: true,
-          }).start(() => {
+          Animated.parallel([
+            Animated.timing(bgProgress, {
+              toValue: 0,
+              duration: 160,
+              useNativeDriver: true,
+            }),
+            Animated.timing(openProgress, {
+              toValue: 0,
+              duration: 160,
+              useNativeDriver: true,
+            }),
+          ]).start(() => {
             setRenderedItem(null);
             dragY.setValue(0);
             closingRef.current = false;
@@ -132,7 +155,7 @@ export function ChatMediaViewer({ item, apiUrl = DEFAULT_API_URL, onClose }) {
       return () => clearTimeout(t);
     }
     return undefined;
-  }, [item, openProgress, dragY]);
+  }, [item, bgProgress, openProgress, dragY]);
 
   if (!renderedItem) return null;
 
@@ -141,10 +164,10 @@ export function ChatMediaViewer({ item, apiUrl = DEFAULT_API_URL, onClose }) {
 
   const dragFade = dragY.interpolate({
     inputRange: [-120, 0, 260],
-    outputRange: [0.8, 1, 0.2],
+    outputRange: [0.85, 1, 0.35],
     extrapolate: 'clamp',
   });
-  const backdropOpacity = Animated.multiply(openProgress, dragFade);
+  const backdropOpacity = Animated.multiply(bgProgress, dragFade);
   const contentScale = Animated.multiply(
     openProgress.interpolate({
       inputRange: [0, 1],
@@ -152,10 +175,17 @@ export function ChatMediaViewer({ item, apiUrl = DEFAULT_API_URL, onClose }) {
     }),
     dragY.interpolate({
       inputRange: [0, 280],
-      outputRange: [1, 0.86],
+      outputRange: [1, 0.88],
       extrapolate: 'clamp',
     })
   );
+
+  const handleShare = () => {
+    const message = [renderedItem.caption, resolvedUri].filter(Boolean).join('\n');
+    if (message) {
+      Share.share({ message }).catch(() => {});
+    }
+  };
 
   return (
     <Modal
@@ -166,12 +196,34 @@ export function ChatMediaViewer({ item, apiUrl = DEFAULT_API_URL, onClose }) {
       onRequestClose={animateClose}
     >
       <View style={styles.root}>
-        <StatusBar barStyle="light-content" backgroundColor="rgba(0,0,0,0.95)" />
+        <StatusBar barStyle="light-content" backgroundColor="#080A10" />
+
+        {/* Ambient Blurred Photo Backdrop + Deep Frosted Scrim */}
         <Animated.View
           pointerEvents="none"
-          style={[styles.backdrop, { opacity: backdropOpacity }]}
-        />
+          style={[styles.backdropWrap, { opacity: backdropOpacity }]}
+        >
+          {!isVideo && Boolean(resolvedUri) && (
+            <Image
+              source={{ uri: resolvedUri }}
+              style={styles.ambientBlurImg}
+              resizeMode="cover"
+              blurRadius={42}
+            />
+          )}
+          <View
+            style={[
+              styles.backdropTint,
+              {
+                backgroundColor: isVideo
+                  ? 'rgba(8, 10, 16, 0.96)'
+                  : 'rgba(8, 10, 16, 0.62)',
+              },
+            ]}
+          />
+        </Animated.View>
 
+        {/* Focused Media Stage */}
         <Animated.View
           style={[
             styles.mediaStage,
@@ -199,17 +251,21 @@ export function ChatMediaViewer({ item, apiUrl = DEFAULT_API_URL, onClose }) {
                 allowsFullscreen
               />
             ) : (
-              <Image
-                source={{ uri: resolvedUri }}
-                style={styles.fullImage}
-                resizeMode="contain"
-              />
+              <View style={styles.imageCardShadow}>
+                <Image
+                  source={{ uri: resolvedUri }}
+                  style={styles.fullImage}
+                  resizeMode="contain"
+                />
+              </View>
             )}
           </Pressable>
         </Animated.View>
 
+        {/* Minimal Floating Glass Top Controls */}
         {chromeVisible && (
           <Animated.View
+            pointerEvents="box-none"
             style={[
               styles.topBar,
               {
@@ -218,7 +274,7 @@ export function ChatMediaViewer({ item, apiUrl = DEFAULT_API_URL, onClose }) {
               },
             ]}
           >
-            <View style={{ flex: 1 }}>
+            <View style={styles.metaPill}>
               <Text style={styles.authorText} numberOfLines={1}>
                 {renderedItem.author || 'Media'}
               </Text>
@@ -226,28 +282,45 @@ export function ChatMediaViewer({ item, apiUrl = DEFAULT_API_URL, onClose }) {
                 <Text style={styles.timeText}>{renderedItem.time}</Text>
               )}
             </View>
-            <Pressable
-              onPress={animateClose}
-              hitSlop={10}
-              style={({ pressed }) => [styles.closeBtn, pressed && { opacity: 0.72 }]}
-              accessibilityLabel="Close media viewer"
-            >
-              <Ionicons name="close" size={22} color="#fff" />
-            </Pressable>
+
+            <View style={styles.topActions}>
+              {Boolean(resolvedUri) && (
+                <Pressable
+                  onPress={handleShare}
+                  hitSlop={8}
+                  style={({ pressed }) => [styles.glassBtn, pressed && { opacity: 0.72 }]}
+                  accessibilityLabel="Share media"
+                >
+                  <Ionicons name="share-outline" size={19} color="#FFFFFF" />
+                </Pressable>
+              )}
+              <Pressable
+                onPress={animateClose}
+                hitSlop={10}
+                style={({ pressed }) => [styles.glassBtn, pressed && { opacity: 0.72 }]}
+                accessibilityLabel="Close media viewer"
+              >
+                <Ionicons name="close" size={21} color="#FFFFFF" />
+              </Pressable>
+            </View>
           </Animated.View>
         )}
 
+        {/* Optional Floating Glass Caption Pill */}
         {chromeVisible && Boolean(renderedItem.caption) && (
           <Animated.View
+            pointerEvents="none"
             style={[
-              styles.captionBar,
+              styles.captionWrap,
               {
-                paddingBottom: Math.max(insets.bottom, 16) + 8,
+                paddingBottom: Math.max(insets.bottom, 16) + 10,
                 opacity: backdropOpacity,
               },
             ]}
           >
-            <Text style={styles.captionText}>{renderedItem.caption}</Text>
+            <View style={styles.captionPill}>
+              <Text style={styles.captionText}>{renderedItem.caption}</Text>
+            </View>
           </Animated.View>
         )}
       </View>
@@ -261,9 +334,19 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     alignItems: 'center',
   },
-  backdrop: {
+  backdropWrap: {
     ...StyleSheet.absoluteFillObject,
-    backgroundColor: 'rgba(0, 0, 0, 0.96)',
+    overflow: 'hidden',
+    backgroundColor: '#080A10',
+  },
+  ambientBlurImg: {
+    ...StyleSheet.absoluteFillObject,
+    width: '100%',
+    height: '100%',
+    transform: [{ scale: 1.18 }],
+  },
+  backdropTint: {
+    ...StyleSheet.absoluteFillObject,
   },
   mediaStage: {
     flex: 1,
@@ -276,6 +359,17 @@ const styles = StyleSheet.create({
     width: '100%',
     justifyContent: 'center',
     alignItems: 'center',
+  },
+  imageCardShadow: {
+    width: '100%',
+    height: '100%',
+    justifyContent: 'center',
+    alignItems: 'center',
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 14 },
+    shadowOpacity: 0.36,
+    shadowRadius: 24,
+    elevation: 14,
   },
   fullImage: {
     width: '100%',
@@ -293,42 +387,67 @@ const styles = StyleSheet.create({
     right: 0,
     flexDirection: 'row',
     alignItems: 'center',
-    paddingHorizontal: 16,
-    paddingBottom: 14,
-    backgroundColor: 'rgba(0,0,0,0.38)',
+    justifyContent: 'space-between',
+    paddingHorizontal: 14,
+    gap: 10,
+  },
+  metaPill: {
+    maxWidth: '66%',
+    paddingHorizontal: 14,
+    paddingVertical: 7,
+    borderRadius: 999,
+    backgroundColor: 'rgba(14, 16, 24, 0.56)',
+    borderWidth: 1,
+    borderColor: 'rgba(255, 255, 255, 0.14)',
   },
   authorText: {
-    color: '#ffffff',
-    fontSize: 15.5,
+    color: '#FFFFFF',
+    fontSize: 13.5,
     fontFamily: FONTS.displayBold,
   },
   timeText: {
-    color: 'rgba(255,255,255,0.72)',
-    fontSize: 12,
+    color: 'rgba(255, 255, 255, 0.72)',
+    fontSize: 11,
     fontFamily: FONTS.medium,
     marginTop: 1,
   },
-  closeBtn: {
-    width: 38,
-    height: 38,
-    borderRadius: 19,
+  topActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  glassBtn: {
+    width: 40,
+    height: 40,
+    borderRadius: 20,
     alignItems: 'center',
     justifyContent: 'center',
-    backgroundColor: 'rgba(255,255,255,0.16)',
+    backgroundColor: 'rgba(14, 16, 24, 0.56)',
+    borderWidth: 1,
+    borderColor: 'rgba(255, 255, 255, 0.16)',
   },
-  captionBar: {
+  captionWrap: {
     position: 'absolute',
     bottom: 0,
     left: 0,
     right: 0,
     paddingHorizontal: 18,
-    paddingTop: 14,
-    backgroundColor: 'rgba(0,0,0,0.52)',
+    alignItems: 'center',
+  },
+  captionPill: {
+    maxWidth: '100%',
+    paddingHorizontal: 16,
+    paddingVertical: 10,
+    borderRadius: 18,
+    backgroundColor: 'rgba(14, 16, 24, 0.6)',
+    borderWidth: 1,
+    borderColor: 'rgba(255, 255, 255, 0.14)',
   },
   captionText: {
-    color: '#ffffff',
-    fontSize: 14,
+    color: '#FFFFFF',
+    fontSize: 13.5,
     fontFamily: FONTS.regular,
+    lineHeight: 19,
     textAlign: 'center',
   },
 });
