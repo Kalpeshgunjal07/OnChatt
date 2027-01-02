@@ -690,35 +690,65 @@ export function MediaLinksDocsSheet({
 export function ChatThemeSheet({
   visible,
   theme,
+  apiUrl = '',
   currentSettings,
   onClose,
   onUpdateSettings,
+  onOpenPreview,
+  onNotify,
 }) {
   const activePreset = currentSettings?.presetId || 'default';
   const activeBubble = currentSettings?.bubbleColor || '';
   const activeImage = currentSettings?.imageUri || '';
-  const activeDim = currentSettings?.dimLevel || 'medium';
+  const resolvedImage = activeImage ? resolveMediaUrl(activeImage, apiUrl) : '';
+  const zoomPct = Math.round((currentSettings?.imageScale ?? 1) * 100);
+  const opacityPct = Math.round((currentSettings?.imageOpacity ?? 1) * 100);
+  const dimPct = Math.round((currentSettings?.dimOpacity ?? 0.28) * 100);
 
   const pickWallpaperImage = async () => {
     try {
+      const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
+      if (!perm?.granted) {
+        Alert.alert(
+          'Photo access needed',
+          'Please allow access to your photo library to set a chat wallpaper.'
+        );
+        return;
+      }
       const result = await ImagePicker.launchImageLibraryAsync({
         mediaTypes: ['images'],
-        quality: 0.75,
+        quality: 0.78,
         allowsEditing: false,
       });
       if (result.canceled || !result.assets?.[0]?.uri) return;
-      onUpdateSettings?.({
-        ...currentSettings,
-        imageUri: result.assets[0].uri,
-        presetId: 'default',
-      });
-    } catch {
-      // ignore picker cancel/error
+      const asset = result.assets[0];
+      if (onOpenPreview) {
+        onOpenPreview({
+          ...currentSettings,
+          imageUri: asset.uri,
+          imageScale: 1,
+          imagePanX: 0,
+          imagePanY: 0,
+          imageOpacity: currentSettings?.imageOpacity ?? 1,
+          dimOpacity: currentSettings?.dimOpacity ?? 0.28,
+          presetId: 'default',
+        }, asset);
+      } else {
+        onUpdateSettings?.({
+          ...currentSettings,
+          imageUri: asset.uri,
+          presetId: 'default',
+        });
+      }
+    } catch (err) {
+      const msg = err?.message || 'Could not open gallery. Please try again.';
+      if (onNotify) onNotify(msg, 'error');
+      else Alert.alert('Wallpaper error', msg);
     }
   };
 
   return (
-    <SheetBackdrop visible={visible} onClose={onClose} theme={theme} maxHeight="85%">
+    <SheetBackdrop visible={visible} onClose={onClose} theme={theme} maxHeight="86%">
       <View style={[styles.sheetHeader, { borderBottomColor: theme.line }]}>
         <Text style={[styles.sheetTitle, { color: theme.ink }]}>Chat theme & wallpaper</Text>
         <Pressable onPress={onClose} hitSlop={8}>
@@ -729,6 +759,37 @@ export function ChatThemeSheet({
       <ScrollView contentContainerStyle={{ padding: 16, gap: 18, paddingBottom: 28 }}>
         <View style={{ gap: 10 }}>
           <Text style={[styles.sectionLabel, { color: theme.muted }]}>WALLPAPER PHOTO</Text>
+
+          {Boolean(resolvedImage) && (
+            <Pressable
+              onPress={() => onOpenPreview?.({ ...currentSettings }, null)}
+              style={[
+                styles.wallpaperPreviewRow,
+                { borderColor: theme.line, backgroundColor: theme.surface2 },
+              ]}
+            >
+              <View style={styles.wallpaperThumbWrap}>
+                <Image
+                  source={{ uri: resolvedImage }}
+                  style={{ width: '100%', height: '100%', opacity: currentSettings?.imageOpacity ?? 1 }}
+                  resizeMode="cover"
+                />
+              </View>
+              <View style={{ flex: 1, gap: 2 }}>
+                <Text style={{ color: theme.ink, fontSize: 13.5, fontFamily: FONTS.bold }}>
+                  Custom wallpaper
+                </Text>
+                <Text style={{ color: theme.muted, fontSize: 11.5, fontFamily: FONTS.regular }}>
+                  {`Zoom ${zoomPct}% · Opacity ${opacityPct}% · Tint ${dimPct}%`}
+                </Text>
+                <Text style={{ color: theme.accentInk, fontSize: 11.5, fontFamily: FONTS.semibold, marginTop: 2 }}>
+                  Tap to preview & adjust
+                </Text>
+              </View>
+              <Ionicons name="chevron-forward" size={18} color={theme.muted} />
+            </Pressable>
+          )}
+
           <View style={{ flexDirection: 'row', gap: 10 }}>
             <Pressable
               onPress={pickWallpaperImage}
@@ -741,47 +802,34 @@ export function ChatThemeSheet({
             </Pressable>
             {Boolean(activeImage) && (
               <Pressable
-                onPress={() => onUpdateSettings?.({ ...currentSettings, imageUri: '' })}
+                onPress={() =>
+                  onUpdateSettings?.({
+                    ...currentSettings,
+                    imageUri: '',
+                    imageScale: 1,
+                    imagePanX: 0,
+                    imagePanY: 0,
+                    imageOpacity: 1,
+                  })
+                }
                 style={[styles.outlineActionBtn, { borderColor: theme.line }]}
+                accessibilityLabel="Remove wallpaper photo"
               >
                 <Ionicons name="trash-outline" size={17} color={theme.muted} />
               </Pressable>
             )}
           </View>
-          {Boolean(activeImage) && (
-            <View style={{ gap: 8 }}>
-              <Text style={[styles.sectionLabel, { color: theme.muted }]}>OVERLAY TINT</Text>
-              <View style={{ flexDirection: 'row', gap: 8 }}>
-                {WALLPAPER_DIM_LEVELS.map((lvl) => {
-                  const selected = activeDim === lvl.id;
-                  return (
-                    <Pressable
-                      key={lvl.id}
-                      onPress={() => onUpdateSettings?.({ ...currentSettings, dimLevel: lvl.id })}
-                      style={[
-                        styles.quickChip,
-                        {
-                          flex: 1,
-                          alignItems: 'center',
-                          borderColor: selected ? theme.ink : theme.line,
-                          backgroundColor: 'transparent',
-                        },
-                      ]}
-                    >
-                      <Text
-                        style={{
-                          fontSize: 12,
-                          fontFamily: selected ? FONTS.bold : FONTS.medium,
-                          color: selected ? theme.ink : theme.muted,
-                        }}
-                      >
-                        {lvl.label}
-                      </Text>
-                    </Pressable>
-                  );
-                })}
-              </View>
-            </View>
+
+          {!activeImage && (
+            <Pressable
+              onPress={() => onOpenPreview?.({ ...currentSettings }, null)}
+              style={[styles.outlineActionBtn, { borderColor: theme.line }]}
+            >
+              <Ionicons name="eye-outline" size={16} color={theme.ink} />
+              <Text style={{ color: theme.ink, fontSize: 12.5, fontFamily: FONTS.semibold }}>
+                Preview current theme
+              </Text>
+            </Pressable>
           )}
         </View>
 
@@ -798,6 +846,10 @@ export function ChatThemeSheet({
                       ...currentSettings,
                       presetId: preset.id,
                       imageUri: '',
+                      imageScale: 1,
+                      imagePanX: 0,
+                      imagePanY: 0,
+                      imageOpacity: 1,
                     })
                   }
                   style={[
@@ -846,7 +898,17 @@ export function ChatThemeSheet({
 
         <Pressable
           onPress={() => {
-            onUpdateSettings?.({ presetId: 'default', imageUri: '', dimLevel: 'medium', bubbleColor: '' });
+            onUpdateSettings?.({
+              presetId: 'default',
+              imageUri: '',
+              imageScale: 1,
+              imagePanX: 0,
+              imagePanY: 0,
+              imageOpacity: 1,
+              dimOpacity: 0.28,
+              dimLevel: 'medium',
+              bubbleColor: '',
+            });
             onClose();
           }}
           style={[styles.outlineActionBtn, { borderColor: theme.line }]}
@@ -1047,5 +1109,20 @@ const styles = StyleSheet.create({
     borderRadius: 18,
     alignItems: 'center',
     justifyContent: 'center',
+  },
+  wallpaperPreviewRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    padding: 10,
+    borderRadius: 14,
+    borderWidth: 1,
+  },
+  wallpaperThumbWrap: {
+    width: 48,
+    height: 64,
+    borderRadius: 9,
+    overflow: 'hidden',
+    backgroundColor: 'rgba(0,0,0,0.08)',
   },
 });

@@ -28,6 +28,7 @@ import { CircleOutlineButton } from '../components/BentoCards';
 import { CallsModal } from '../components/CallsModal';
 import { ChatMemeExploreModal } from '../components/ChatMemeExploreModal';
 import { ChatMediaViewer } from '../components/ChatMediaViewer';
+import { WallpaperPreviewModal } from '../components/WallpaperPreviewModal';
 import { FullEmojiPicker } from '../components/FullEmojiPicker';
 import {
   CHAT_THEME_PRESETS,
@@ -35,11 +36,18 @@ import {
   ChatThemeSheet,
   DeleteMessagesSheet,
   MediaLinksDocsSheet,
-  WALLPAPER_DIM_LEVELS,
 } from '../components/ChatMenuSheets';
 import { uploadMediaFile } from '../api/mediaUpload';
 import { FONTS } from '../theme/fonts';
 import { formatLocalMessageTime, parseUtcMs } from '../utils/time';
+import {
+  DEFAULT_CHAT_THEME,
+  GLOBAL_CHAT_THEME_KEY,
+  getChatThemeKey,
+  getWallpaperTransform,
+  isRemoteOrUploadedUri,
+  normalizeChatTheme,
+} from '../utils/wallpaper';
 import {
   DEFAULT_API_URL,
   isVideoMedia,
@@ -150,55 +158,138 @@ export function ChatRoomScreen({
   const [themeSheetOpen, setThemeSheetOpen] = useState(false);
   const [selectMode, setSelectMode] = useState(false);
   const [selectedIds, setSelectedIds] = useState(() => new Set());
-  const [chatTheme, setChatTheme] = useState({
-    presetId: 'default',
-    imageUri: '',
-    dimLevel: 'medium',
-    bubbleColor: '',
-  });
+  const [chatTheme, setChatTheme] = useState({ ...DEFAULT_CHAT_THEME });
+  const [wallpaperStageSize, setWallpaperStageSize] = useState({ width: 0, height: 0 });
+  const [wallpaperImgError, setWallpaperImgError] = useState(false);
+  const [previewState, setPreviewState] = useState(null); // { settings, asset, key }
+  const activeWallpaperUriRef = useRef('');
   const [showScrollBottom, setShowScrollBottom] = useState(false);
   const nearBottomRef = useRef(true);
 
-  const chatThemeKey = `onchatt_chat_theme_v1_${String(contact?.id || 'default').toLowerCase()}`;
+  const chatThemeKey = getChatThemeKey(contact?.id);
+
+  useEffect(() => {
+    activeWallpaperUriRef.current = chatTheme.imageUri || '';
+  }, [chatTheme.imageUri]);
 
   useEffect(() => {
     let active = true;
-    AsyncStorage.getItem(chatThemeKey)
-      .then((raw) => {
-        if (!active || !raw) return;
-        const parsed = JSON.parse(raw);
-        if (parsed && typeof parsed === 'object') {
-          setChatTheme({
-            presetId: parsed.presetId || 'default',
-            imageUri: parsed.imageUri || '',
-            dimLevel: parsed.dimLevel || 'medium',
-            bubbleColor: parsed.bubbleColor || '',
-          });
+    (async () => {
+      try {
+        const raw = await AsyncStorage.getItem(chatThemeKey);
+        if (!active) return;
+        if (raw) {
+          const parsed = normalizeChatTheme(JSON.parse(raw));
+          setChatTheme(parsed);
+          setWallpaperImgError(false);
+          return;
         }
-      })
-      .catch(() => {});
+        const globalRaw = await AsyncStorage.getItem(GLOBAL_CHAT_THEME_KEY);
+        if (!active) return;
+        if (globalRaw) {
+          setChatTheme(normalizeChatTheme(JSON.parse(globalRaw)));
+          setWallpaperImgError(false);
+        }
+      } catch {
+        // ignore storage read error
+      }
+    })();
     return () => {
       active = false;
     };
   }, [chatThemeKey]);
 
-  const updateChatTheme = (nextTheme) => {
-    setChatTheme(nextTheme);
-    AsyncStorage.setItem(chatThemeKey, JSON.stringify(nextTheme)).catch(() => {});
-    onNotify?.('Chat theme updated');
+  const persistTheme = (normalized, scope = 'chat') => {
+    const serialized = JSON.stringify(normalized);
+    AsyncStorage.setItem(chatThemeKey, serialized).catch(() => {});
+    if (scope === 'all') {
+      AsyncStorage.setItem(GLOBAL_CHAT_THEME_KEY, serialized).catch(() => {});
+    }
+  };
+
+  const updateChatTheme = (nextTheme, scope = 'chat', notifyText = 'Chat theme updated') => {
+    const normalized = normalizeChatTheme(nextTheme);
+    activeWallpaperUriRef.current = normalized.imageUri || '';
+    setChatTheme(normalized);
+    setWallpaperImgError(false);
+    persistTheme(normalized, scope);
+    if (notifyText) onNotify?.(notifyText);
+  };
+
+  const handleOpenWallpaperPreview = (draftSettings, asset = null) => {
+    setThemeSheetOpen(false);
+    const normalizedDraft = normalizeChatTheme(draftSettings);
+    const previewKey = `${asset?.uri || normalizedDraft.imageUri || normalizedDraft.presetId}_${Date.now()}`;
+    // Delay opening full-screen modal slightly so Android finishes closing the sheet modal cleanly.
+    setTimeout(() => {
+      setPreviewState({
+        settings: normalizedDraft,
+        asset,
+        key: previewKey,
+      });
+    }, 140);
+  };
+
+  const handleApplyWallpaperPreview = (nextSettings, scope = 'chat') => {
+    const asset = previewState?.asset || null;
+    const normalized = normalizeChatTheme(nextSettings);
+    setPreviewState(null);
+    updateChatTheme(
+      normalized,
+      scope,
+      scope === 'all' ? 'Wallpaper set for all chats' : 'Wallpaper updated'
+    );
+
+    // Persist local gallery image to backend so it never disappears when Android clears cache.
+    if (
+      normalized.imageUri &&
+      !isRemoteOrUploadedUri(normalized.imageUri) &&
+      apiUrl &&
+      authToken
+    ) {
+      const targetLocalUri = normalized.imageUri;
+      const uploadAsset = asset && asset.uri ? asset : { uri: targetLocalUri, mimeType: 'image/jpeg' };
+      uploadMediaFile({
+        apiUrl,
+        authToken,
+        asset: uploadAsset,
+        prefix: 'chat_wallpaper',
+        forceVideo: false,
+      })
+        .then((uploaded) => {
+          if (!uploaded?.url) return;
+          if (activeWallpaperUriRef.current !== targetLocalUri) return;
+          const persisted = normalizeChatTheme({ ...normalized, imageUri: uploaded.url });
+          activeWallpaperUriRef.current = persisted.imageUri;
+          setChatTheme(persisted);
+          setWallpaperImgError(false);
+          persistTheme(persisted, scope);
+        })
+        .catch(() => {
+          // Keep local URI working offline if upload fails.
+        });
+    }
   };
 
   const activePreset =
     CHAT_THEME_PRESETS.find((p) => p.id === chatTheme.presetId) || CHAT_THEME_PRESETS[0];
   const isDarkSurface = String(theme.canvas || '').toLowerCase() < '#888888';
-  const customBgColor = !chatTheme.imageUri
+  const resolvedWallpaperUri = chatTheme.imageUri
+    ? resolveMediaUrl(chatTheme.imageUri, apiUrl)
+    : '';
+  const showWallpaperPhoto = Boolean(resolvedWallpaperUri) && !wallpaperImgError;
+  const customBgColor = !showWallpaperPhoto
     ? isDarkSurface
       ? activePreset.darkBg
       : activePreset.lightBg
     : null;
-  const activeDimOpacity =
-    (WALLPAPER_DIM_LEVELS.find((l) => l.id === chatTheme.dimLevel) || WALLPAPER_DIM_LEVELS[1])
-      .opacity;
+  const activeDimOpacity = chatTheme.dimOpacity ?? 0.28;
+  const activeWallpaperOpacity = chatTheme.imageOpacity ?? 1;
+  const wallpaperTransform = getWallpaperTransform(
+    chatTheme,
+    wallpaperStageSize.width,
+    wallpaperStageSize.height
+  );
   const myBubbleBg = chatTheme.bubbleColor || theme.bubbleMeBg;
   const myBubbleText = '#ffffff';
 
@@ -830,26 +921,62 @@ export function ChatRoomScreen({
       )}
 
       {/* Messages + Wallpaper Backdrop */}
-      <View style={{ flex: 1, backgroundColor: customBgColor || theme.canvas }}>
-        {Boolean(chatTheme.imageUri) && (
-          <>
+      <View
+        onLayout={(e) => {
+          const { width, height } = e.nativeEvent.layout;
+          if (width > 0 && height > 0) {
+            setWallpaperStageSize((prev) =>
+              Math.abs(prev.width - width) < 1 && Math.abs(prev.height - height) < 1
+                ? prev
+                : { width, height }
+            );
+          }
+        }}
+        style={{
+          flex: 1,
+          overflow: 'hidden',
+          position: 'relative',
+          backgroundColor: customBgColor || theme.canvas,
+        }}
+      >
+        {showWallpaperPhoto && (
+          <View pointerEvents="none" style={[StyleSheet.absoluteFillObject, { overflow: 'hidden' }]}>
             <Image
-              source={{ uri: chatTheme.imageUri }}
-              style={StyleSheet.absoluteFillObject}
+              key={resolvedWallpaperUri}
+              source={{ uri: resolvedWallpaperUri }}
               resizeMode="cover"
+              onError={() => {
+                setWallpaperImgError(true);
+                onNotify?.('Could not load wallpaper image. Please pick it again.', 'error');
+              }}
+              style={{
+                position: 'absolute',
+                top: 0,
+                left: 0,
+                width: '100%',
+                height: '100%',
+                opacity: activeWallpaperOpacity,
+                transform: [
+                  { translateX: wallpaperTransform.translateX },
+                  { translateY: wallpaperTransform.translateY },
+                  { scale: wallpaperTransform.scale },
+                ],
+              }}
             />
-            <View
-              pointerEvents="none"
-              style={[
-                StyleSheet.absoluteFillObject,
-                {
-                  backgroundColor: isDarkSurface
-                    ? `rgba(0,0,0,${activeDimOpacity})`
-                    : `rgba(255,255,255,${activeDimOpacity})`,
-                },
-              ]}
-            />
-          </>
+          </View>
+        )}
+        {showWallpaperPhoto && activeDimOpacity > 0 && (
+          <View
+            pointerEvents="none"
+            style={[
+              StyleSheet.absoluteFillObject,
+              {
+                backgroundColor: isDarkSurface
+                  ? `rgba(0,0,0,${activeDimOpacity})`
+                  : `rgba(255,255,255,${activeDimOpacity})`,
+              },
+            ]}
+          />
         )}
       <FlatList
         ref={listRef}
@@ -876,7 +1003,10 @@ export function ChatRoomScreen({
           <View
             style={[
               styles.emptyChatBox,
-              { backgroundColor: theme.surface2, borderColor: theme.line },
+              {
+                backgroundColor: showWallpaperPhoto ? theme.surface : theme.surface2,
+                borderColor: theme.line,
+              },
             ]}
           >
             {isSavedMessages && !normalizedSearch && (
@@ -1754,9 +1884,31 @@ export function ChatRoomScreen({
       <ChatThemeSheet
         visible={themeSheetOpen}
         theme={theme}
+        apiUrl={apiUrl}
         currentSettings={chatTheme}
         onClose={() => setThemeSheetOpen(false)}
-        onUpdateSettings={updateChatTheme}
+        onUpdateSettings={(next) => updateChatTheme(next, 'chat')}
+        onOpenPreview={handleOpenWallpaperPreview}
+        onNotify={onNotify}
+      />
+
+      <WallpaperPreviewModal
+        visible={Boolean(previewState)}
+        previewKey={previewState?.key}
+        theme={theme}
+        apiUrl={apiUrl}
+        contactName={isSavedMessages ? 'Saved Messages' : contact?.name || ''}
+        initialSettings={previewState?.settings}
+        presetColor={
+          (() => {
+            const p =
+              CHAT_THEME_PRESETS.find((item) => item.id === previewState?.settings?.presetId) ||
+              CHAT_THEME_PRESETS[0];
+            return isDarkSurface ? p.darkBg : p.lightBg;
+          })()
+        }
+        onCancel={() => setPreviewState(null)}
+        onApply={handleApplyWallpaperPreview}
       />
 
       <ChatMediaViewer
