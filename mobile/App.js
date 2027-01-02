@@ -1881,14 +1881,14 @@ function OnChattMobileApp() {
       openSavedMessages();
       return;
     }
-    if (!conn.isConnected) {
+    if (!conn.isConnected && !person.blocked_by_me) {
       const known = contactsRef.current.find(
         (c) => String(c.id).toLowerCase() === String(person.id).toLowerCase()
       );
       const knownConn = known
         ? getChatConnectionMeta(known, followingIds, followerIds, currentUserId)
         : conn;
-      if (!knownConn.isConnected) {
+      if (!knownConn.isConnected && !known?.blocked_by_me) {
         showToast('You can only chat with your followers or people you follow.', 'error');
         return;
       }
@@ -2561,6 +2561,7 @@ function OnChattMobileApp() {
               ? {
                   ...c,
                   is_blocked: Boolean(shouldBlock),
+                  blocked_by_me: Boolean(shouldBlock),
                   ...(shouldBlock ? { is_following: false, follows_viewer: false, unread: 0 } : {}),
                 }
               : c
@@ -2577,8 +2578,6 @@ function OnChattMobileApp() {
             next.delete(person.id);
             return next;
           });
-          setInChatRoom(false);
-          setChatSearchOpen(false);
           showToast(`Blocked ${person.name || 'user'}`);
         } else {
           showToast(`Unblocked ${person.name || 'user'}`);
@@ -3925,6 +3924,7 @@ function OnChattMobileApp() {
                 theme={theme}
                 isMuted={mutedIds.has(activeContact.id)}
                 isBlocked={Boolean(activeContact.is_blocked)}
+                isBlockedByMe={Boolean(activeContact.blocked_by_me)}
                 isPeerTyping={!isActiveSavedMessages && Boolean(typingByPeer[activeContact.id])}
                 isSavedMessages={isActiveSavedMessages}
                 onTypingChange={(isTyping) => {
@@ -4063,6 +4063,7 @@ function OnChattMobileApp() {
         onSendMemeToContact={(person, url, mediaType, caption) =>
           sendMeme(url, caption, person.id, mediaType)
         }
+        onUnblockUser={(person) => handleToggleBlock(person, false)}
         onLogout={handleLogout}
         onClose={() => setSettingsVisible(false)}
       />

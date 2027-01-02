@@ -1841,6 +1841,18 @@ def _is_connected(db, a: str, b: str) -> bool:
     return row is not None
 
 
+def _is_blocked_by(db, blocker: str, blocked: str) -> bool:
+    if not blocker or not blocked or blocker.lower() == blocked.lower():
+        return False
+    row = db.execute(
+        """SELECT 1 FROM blocks
+           WHERE LOWER(blocker_id)=LOWER(?) AND LOWER(blocked_id)=LOWER(?)
+           LIMIT 1""",
+        (blocker, blocked),
+    ).fetchone()
+    return row is not None
+
+
 def _get_connected_and_blocked_sets(db, user_id: str) -> tuple[set[str], set[str]]:
     uid_low = (user_id or "").lower()
     if not uid_low:
@@ -1885,11 +1897,13 @@ def get_users(viewer_id: str = "kalpesh"):
             "SELECT follower_id FROM follows WHERE LOWER(target_id)=LOWER(?)",
             (viewer_id,),
         ).fetchall()
-        blocked_rows = db.execute(
-            """SELECT LOWER(blocked_id) AS pid FROM blocks WHERE LOWER(blocker_id)=LOWER(?)
-               UNION
-               SELECT LOWER(blocker_id) AS pid FROM blocks WHERE LOWER(blocked_id)=LOWER(?)""",
-            (viewer_id, viewer_id),
+        blocked_by_me_rows = db.execute(
+            "SELECT LOWER(blocked_id) AS pid FROM blocks WHERE LOWER(blocker_id)=LOWER(?)",
+            (viewer_id,),
+        ).fetchall()
+        blocked_me_rows = db.execute(
+            "SELECT LOWER(blocker_id) AS pid FROM blocks WHERE LOWER(blocked_id)=LOWER(?)",
+            (viewer_id,),
         ).fetchall()
         follow_counts_rows = db.execute(
             "SELECT target_id, COUNT(*) AS cnt FROM follows GROUP BY target_id"
@@ -1915,7 +1929,9 @@ def get_users(viewer_id: str = "kalpesh"):
 
     following_low = {str(r["target_id"]).lower() for r in following_rows if r["target_id"]}
     followers_low = {str(r["follower_id"]).lower() for r in follower_rows if r["follower_id"]}
-    blocked_low = {str(r["pid"]).lower() for r in blocked_rows if r["pid"]}
+    blocked_by_me_low = {str(r["pid"]).lower() for r in blocked_by_me_rows if r["pid"]}
+    blocked_me_low = {str(r["pid"]).lower() for r in blocked_me_rows if r["pid"]}
+    blocked_low = blocked_by_me_low | blocked_me_low
     connected_low = (following_low | followers_low) - blocked_low
     extra_followers = {r["target_id"]: r["cnt"] for r in follow_counts_rows}
     following_totals = {r["follower_id"]: r["cnt"] for r in following_counts_rows}
@@ -1949,6 +1965,8 @@ def get_users(viewer_id: str = "kalpesh"):
         item["is_following"] = uid_low in following_low
         item["follows_viewer"] = uid_low in followers_low
         item["is_blocked"] = uid_low in blocked_low
+        item["blocked_by_me"] = uid_low in blocked_by_me_low
+        item["blocked_me"] = uid_low in blocked_me_low
         item["followers_count"] = (row["followers_count"] or 0) + extra_followers.get(uid, 0)
         item["following_count"] = following_totals.get(uid, 0)
         item["posts_count"] = posts_totals.get(uid_low, 0)
@@ -2637,6 +2655,11 @@ def get_conversation_previews(
     uid_low = uid.lower()
     with connect_db() as db:
         connected_low, blocked_low = _get_connected_and_blocked_sets(db, uid)
+        blocked_by_me_rows = db.execute(
+            "SELECT LOWER(blocked_id) AS pid FROM blocks WHERE LOWER(blocker_id)=LOWER(?)",
+            (uid,),
+        ).fetchall()
+        blocked_by_me_low = {str(r["pid"]).lower() for r in blocked_by_me_rows if r["pid"]}
         rows = db.execute(
             """SELECT id,conversation_id,sender_id,text,meme_url,media_type,created_at,seen
                FROM messages
@@ -2658,7 +2681,8 @@ def get_conversation_previews(
         peer_low = peer_id.lower()
         if peer_low in seen_keys:
             continue
-        if not is_saved and (peer_low in blocked_low or peer_low not in connected_low):
+        is_blocked_by_me = peer_low in blocked_by_me_low
+        if not is_saved and not is_blocked_by_me and (peer_low in blocked_low or peer_low not in connected_low):
             continue
         seen_keys.add(peer_low)
         previews[peer_id] = {
@@ -2668,8 +2692,9 @@ def get_conversation_previews(
             "text": row["text"],
             "meme": row["meme_url"],
             "media_type": infer_media_type(row["meme_url"], row["media_type"]),
-            "seen": True if is_saved else bool(row["seen"]),
+            "seen": True if (is_saved or is_blocked_by_me) else bool(row["seen"]),
             "is_saved_messages": is_saved,
+            "blocked_by_me": is_blocked_by_me,
             "time": format_message_time(row["created_at"]),
             "created_at": row["created_at"],
         }
@@ -2694,10 +2719,12 @@ def get_messages(
     safe_offset = max(0, offset)
     with connect_db() as db:
         if not is_saved:
-            if _is_blocked(db, uid, peer_id):
-                raise HTTPException(status_code=403, detail="You cannot view messages with this user")
-            if not _is_connected(db, uid, peer_id):
-                raise HTTPException(status_code=403, detail="You can only chat with your followers or people you follow")
+            is_blocked_by_me = _is_blocked_by(db, uid, peer_id)
+            if not is_blocked_by_me:
+                if _is_blocked(db, uid, peer_id):
+                    raise HTTPException(status_code=403, detail="You cannot view messages with this user")
+                if not _is_connected(db, uid, peer_id):
+                    raise HTTPException(status_code=403, detail="You can only chat with your followers or people you follow")
         rows = db.execute(
             """SELECT id,sender_id,text,meme_url,media_type,reply_to_text,reply_to_sender,reaction,created_at,seen,seen_at
                FROM messages WHERE LOWER(conversation_id)=LOWER(?)

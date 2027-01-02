@@ -72,11 +72,13 @@ export function ChatsListScreen({
   const storyViewerId = currentUserId || profile?.id || CURRENT_USER_ID;
   const { ownGroup, otherGroups } = groupStoriesByAuthor(stories, storyViewerId);
 
-  const connectedContacts = contacts.filter(
-    (person) =>
-      getChatConnectionMeta(person, followingIds, followerIds, storyViewerId).isConnected
-  );
-  const unreadTotal = connectedContacts.filter((c) => (c.unread || 0) > 0).length;
+  const connectedContacts = contacts.filter((person) => {
+    const meta = getChatConnectionMeta(person, followingIds, followerIds, storyViewerId);
+    return meta.isConnected || Boolean(person.blocked_by_me);
+  });
+  const unreadTotal = connectedContacts.filter(
+    (c) => !c.blocked_by_me && !c.is_blocked && (c.unread || 0) > 0
+  ).length;
   const savedThread = conversationsMap[storyViewerId] || [];
   const hasSavedItems = savedThread.length > 0;
 
@@ -84,10 +86,10 @@ export function ChatsListScreen({
     .filter((person) => {
       const thread = conversationsMap[person.id] || [];
       const hasMessages = thread.length > 0;
-      if (filterMode === 'Unread' && !(person.unread > 0)) {
+      if (filterMode === 'Unread' && (person.blocked_by_me || !(person.unread > 0))) {
         return false;
       }
-      if (!normalizedQuery && !hasMessages) {
+      if (!normalizedQuery && !hasMessages && !person.blocked_by_me) {
         return false;
       }
       if (!normalizedQuery) return true;
@@ -341,7 +343,7 @@ export function ChatsListScreen({
                 <Avatar
                   person={item}
                   size={48}
-                  online={isOnline}
+                  online={isOnline && !item.blocked_by_me}
                   theme={theme}
                   apiUrl={apiUrl}
                 />
@@ -352,6 +354,9 @@ export function ChatsListScreen({
                     <Text style={[styles.contactName, { color: theme.ink }]} numberOfLines={1}>
                       {item.name}
                     </Text>
+                    {item.blocked_by_me && (
+                      <Ionicons name="ban-outline" size={12} color="#EF4444" />
+                    )}
                     {mutedIds?.has(item.id) && (
                       <Ionicons name="notifications-off" size={12} color={theme.muted} />
                     )}
@@ -366,15 +371,19 @@ export function ChatsListScreen({
                     style={[
                       styles.previewText,
                       {
-                        color: preview.isTyping ? theme.accentInk : theme.muted,
+                        color: item.blocked_by_me
+                          ? '#EF4444'
+                          : preview.isTyping
+                            ? theme.accentInk
+                            : theme.muted,
                         fontFamily: preview.isTyping ? FONTS.semibold : FONTS.regular,
                       },
                     ]}
                     numberOfLines={1}
                   >
-                    {preview.text}
+                    {item.blocked_by_me ? 'You blocked this user' : preview.text}
                   </Text>
-                  {item.unread > 0 && (
+                  {!item.blocked_by_me && item.unread > 0 && (
                     <View
                       style={{
                         width: 9,

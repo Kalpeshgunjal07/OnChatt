@@ -91,6 +91,7 @@ export function ChatRoomScreen({
   theme,
   isMuted = false,
   isBlocked = false,
+  isBlockedByMe = false,
   isPeerTyping = false,
   isSavedMessages = false,
   onTypingChange,
@@ -694,7 +695,7 @@ export function ChatRoomScreen({
                   <Ionicons name="bookmark" size={18} color={theme.accentInk} />
                 </View>
               ) : (
-                <Avatar person={contact} size={40} online={isOnline} theme={theme} apiUrl={apiUrl} />
+                <Avatar person={contact} size={40} online={isOnline && !isBlocked} theme={theme} apiUrl={apiUrl} />
               )}
               <View style={{ flex: 1 }}>
                 <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
@@ -711,20 +712,24 @@ export function ChatRoomScreen({
                     {
                       color: isSavedMessages
                         ? theme.muted
-                        : isPeerTyping || isOnline
-                          ? theme.green
-                          : theme.muted,
+                        : isBlocked
+                          ? '#EF4444'
+                          : isPeerTyping || isOnline
+                            ? theme.green
+                            : theme.muted,
                     },
                   ]}
                   numberOfLines={1}
                 >
                   {isSavedMessages
                     ? 'Only you can see this'
-                    : isPeerTyping
-                      ? 'typing...'
-                      : contact.status && contact.status.toLowerCase() !== 'offline'
-                        ? contact.status
-                        : formatLastSeen(contact.last_seen)}
+                    : isBlocked
+                      ? 'Blocked'
+                      : isPeerTyping
+                        ? 'typing...'
+                        : contact.status && contact.status.toLowerCase() !== 'offline'
+                          ? contact.status
+                          : formatLastSeen(contact.last_seen)}
                 </Text>
               </View>
             </Pressable>
@@ -1354,7 +1359,66 @@ export function ChatRoomScreen({
         </View>
       )}
 
-      {/* Composer */}
+      {/* Composer (or Blocked Popup Banner) */}
+      {isBlocked && !isSavedMessages ? (
+        <View
+          style={{
+            marginHorizontal: 12,
+            marginBottom: Math.max(insets.bottom, 12),
+            marginTop: 6,
+            padding: 14,
+            borderRadius: 16,
+            borderWidth: 1,
+            borderColor: 'rgba(239,68,68,0.28)',
+            backgroundColor: theme.surface,
+            flexDirection: 'row',
+            alignItems: 'center',
+            gap: 12,
+          }}
+        >
+          <View
+            style={{
+              width: 38,
+              height: 38,
+              borderRadius: 19,
+              alignItems: 'center',
+              justifyContent: 'center',
+              backgroundColor: 'rgba(239,68,68,0.10)',
+            }}
+          >
+            <Ionicons name="ban-outline" size={20} color="#EF4444" />
+          </View>
+          <View style={{ flex: 1 }}>
+            <Text style={{ color: theme.ink, fontSize: 13.5, fontFamily: FONTS.bold }}>
+              {isBlockedByMe
+                ? `You blocked ${contact?.name || 'this user'}`
+                : 'Messaging unavailable'}
+            </Text>
+            <Text style={{ color: theme.muted, fontSize: 12, fontFamily: FONTS.regular, marginTop: 2 }}>
+              {isBlockedByMe
+                ? 'Unblock to send or receive messages again.'
+                : 'You cannot send messages in this conversation.'}
+            </Text>
+          </View>
+          {isBlockedByMe && (
+            <Pressable
+              onPress={() => onToggleBlock?.(contact, false)}
+              style={{
+                paddingHorizontal: 12,
+                paddingVertical: 7,
+                borderRadius: 999,
+                borderWidth: 1,
+                borderColor: theme.accentBorder,
+                backgroundColor: 'transparent',
+              }}
+            >
+              <Text style={{ color: theme.accentInk, fontSize: 12, fontFamily: FONTS.bold }}>
+                Unblock
+              </Text>
+            </Pressable>
+          )}
+        </View>
+      ) : (
       <View
         style={[
           styles.composer,
@@ -1485,6 +1549,7 @@ export function ChatRoomScreen({
           <Ionicons name="send" size={17} color="#ffffff" />
         </Pressable>
       </View>
+      )}
 
       {/* Inline Keyboard-Height Emoji Panel (keeps composer visible) */}
       <FullEmojiPicker

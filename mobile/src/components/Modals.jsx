@@ -929,15 +929,65 @@ function SettingsModalBody({
   contacts = [],
   onToggleSavePost,
   onSendMemeToContact,
+  onUnblockUser,
   onOpenArchive,
   onClose,
 }) {
   const [serverDraft, setServerDraft] = useState(apiUrl);
   const [showSavedCollection, setShowSavedCollection] = useState(false);
+  const [showBlockedPeople, setShowBlockedPeople] = useState(false);
+  const [remoteBlockedIds, setRemoteBlockedIds] = useState([]);
+  const [loadingBlocks, setLoadingBlocks] = useState(false);
+  const [unblockingId, setUnblockingId] = useState('');
   const [lang, setLang] = useState(() => getLanguage());
   const [dataSaver, setDataSaver] = useState(false);
   const [showLegalInfo, setShowLegalInfo] = useState(false);
   const swipeBack = useSwipeBack(onClose);
+
+  useEffect(() => {
+    if (!authToken) return undefined;
+    let active = true;
+    const timer = setTimeout(() => {
+      setLoadingBlocks(true);
+      fetch(`${apiUrl}/api/me/blocks`, {
+        headers: { Authorization: `Bearer ${authToken}` },
+      })
+        .then((r) => (r.ok ? r.json() : null))
+        .then((data) => {
+          if (!active || !data || !Array.isArray(data.items)) return;
+          setRemoteBlockedIds(
+            data.items.map((row) => String(row.blocked_id || '')).filter(Boolean)
+          );
+        })
+        .catch(() => {})
+        .finally(() => {
+          if (active) setLoadingBlocks(false);
+        });
+    }, 0);
+    return () => {
+      active = false;
+      clearTimeout(timer);
+    };
+  }, [apiUrl, authToken, showBlockedPeople]);
+
+  const blockedUsersList = (() => {
+    const idsSet = new Set();
+    remoteBlockedIds.forEach((id) => idsSet.add(id.toLowerCase()));
+    (contacts || []).forEach((c) => {
+      if (c?.id && c.blocked_by_me) idsSet.add(String(c.id).toLowerCase());
+    });
+    return Array.from(idsSet).map((lowId) => {
+      const match = (contacts || []).find((c) => String(c.id || '').toLowerCase() === lowId);
+      if (match) return match;
+      return {
+        id: lowId,
+        name: lowId,
+        handle: `@${lowId}`,
+        avatar: String(lowId).slice(0, 2).toUpperCase(),
+        color: '#6B7280',
+      };
+    });
+  })();
 
   const cycleLanguage = () => {
     const order = ['en', 'hi', 'mr'];
@@ -980,6 +1030,109 @@ function SettingsModalBody({
       }).catch(() => {});
     }
   };
+
+  if (showBlockedPeople) {
+    return (
+      <View style={{ flex: 1, backgroundColor: theme.surface, paddingTop: getModalTopInset(null) }}>
+        <View style={[styles.modalHeader, { borderBottomColor: theme.line }]}>
+          <CircleOutlineButton
+            icon="arrow-back"
+            onPress={() => setShowBlockedPeople(false)}
+            theme={theme}
+            accessibilityLabel="Back"
+          />
+          <Text style={[styles.modalTitle, { color: theme.ink }]}>Blocked people</Text>
+          <View style={{ width: 40 }} />
+        </View>
+        <ScrollView contentContainerStyle={{ padding: 16, gap: 10, paddingBottom: 32 }}>
+          {loadingBlocks && blockedUsersList.length === 0 ? (
+            <View style={{ paddingVertical: 40, alignItems: 'center' }}>
+              <ActivityIndicator size="small" color={theme.accent} />
+            </View>
+          ) : blockedUsersList.length === 0 ? (
+            <View style={{ paddingVertical: 48, alignItems: 'center', gap: 8 }}>
+              <Ionicons name="ban-outline" size={32} color={theme.muted} />
+              <Text style={{ color: theme.ink, fontSize: 15, fontFamily: FONTS.displayBold }}>
+                No blocked people
+              </Text>
+              <Text
+                style={{
+                  color: theme.muted,
+                  fontSize: 13,
+                  fontFamily: FONTS.regular,
+                  textAlign: 'center',
+                  maxWidth: 260,
+                }}
+              >
+                People you block from a chat will show up here so you can unblock them anytime.
+              </Text>
+            </View>
+          ) : (
+            blockedUsersList.map((person) => {
+              const busy = unblockingId === person.id;
+              return (
+                <View
+                  key={person.id}
+                  style={{
+                    flexDirection: 'row',
+                    alignItems: 'center',
+                    gap: 12,
+                    paddingVertical: 10,
+                    paddingHorizontal: 12,
+                    borderRadius: 14,
+                    borderWidth: 1,
+                    borderColor: theme.line,
+                    backgroundColor: theme.canvas,
+                  }}
+                >
+                  <Avatar person={person} size={42} theme={theme} apiUrl={apiUrl} />
+                  <View style={{ flex: 1 }}>
+                    <Text style={[styles.settingTitle, { color: theme.ink }]} numberOfLines={1}>
+                      {person.name}
+                    </Text>
+                    <Text style={[styles.settingSub, { color: theme.muted }]} numberOfLines={1}>
+                      {person.handle}
+                    </Text>
+                  </View>
+                  <Pressable
+                    disabled={busy}
+                    onPress={async () => {
+                      setUnblockingId(person.id);
+                      try {
+                        await onUnblockUser?.(person);
+                        setRemoteBlockedIds((prev) =>
+                          prev.filter((id) => id.toLowerCase() !== String(person.id).toLowerCase())
+                        );
+                      } finally {
+                        setUnblockingId('');
+                      }
+                    }}
+                    style={[
+                      styles.settingChip,
+                      {
+                        backgroundColor: 'transparent',
+                        borderColor: theme.accentBorder,
+                        minWidth: 78,
+                        justifyContent: 'center',
+                      },
+                    ]}
+                  >
+                    {busy ? (
+                      <ActivityIndicator size="small" color={theme.accentInk} />
+                    ) : (
+                      <Text style={[styles.settingChipText, { color: theme.accentInk }]}>
+                        Unblock
+                      </Text>
+                    )}
+                  </Pressable>
+                </View>
+              );
+            })
+          )}
+        </ScrollView>
+      </View>
+    );
+  }
 
   if (showLegalInfo) {
     return (
@@ -1219,6 +1372,24 @@ function SettingsModalBody({
               </Text>
             </Pressable>
           </View>
+
+          <Pressable
+            onPress={() => setShowBlockedPeople(true)}
+            style={[styles.settingRow, { borderBottomColor: theme.line }]}
+          >
+            <View style={styles.settingCopy}>
+              <Text style={[styles.settingTitle, { color: theme.ink }]}>Blocked people</Text>
+              <Text style={[styles.settingSub, { color: theme.muted }]}>
+                {blockedUsersList.length > 0
+                  ? `${blockedUsersList.length} blocked`
+                  : 'Manage blocked accounts'}
+              </Text>
+            </View>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+              <Ionicons name="ban-outline" size={18} color={theme.ink} />
+              <Ionicons name="chevron-forward" size={17} color={theme.muted} />
+            </View>
+          </Pressable>
 
           <Pressable
             onPress={() => setShowLegalInfo(true)}
