@@ -28,6 +28,7 @@ import { CircleOutlineButton } from '../components/BentoCards';
 import { CallsModal } from '../components/CallsModal';
 import { ChatMemeExploreModal } from '../components/ChatMemeExploreModal';
 import { ChatMediaViewer } from '../components/ChatMediaViewer';
+import { MessageContextMenu } from '../components/MessageContextMenu';
 import { WallpaperPreviewModal } from '../components/WallpaperPreviewModal';
 import { FullEmojiPicker } from '../components/FullEmojiPicker';
 import {
@@ -148,6 +149,7 @@ export function ChatRoomScreen({
   const [stagedImage, setStagedImage] = useState(null);
   const [uploadingMedia, setUploadingMedia] = useState(false);
   const [selectedMsg, setSelectedMsg] = useState(null);
+  const [selectedAnchor, setSelectedAnchor] = useState(null);
   const [replyToMsg, setReplyToMsg] = useState(null);
   const [callState, setCallState] = useState(null);
 
@@ -658,8 +660,35 @@ export function ChatRoomScreen({
     }
   };
 
-  const startReply = (item) => {
+  const closeMessageMenu = () => {
     setSelectedMsg(null);
+    setSelectedAnchor(null);
+  };
+
+  const openMessageMenu = (item, evt) => {
+    if (selectMode) return;
+    const pageX = Number(evt?.nativeEvent?.pageX);
+    const pageY = Number(evt?.nativeEvent?.pageY);
+    const target = evt?.currentTarget;
+    const fallbackBox =
+      Number.isFinite(pageX) && Number.isFinite(pageY)
+        ? { x: pageX - 90, y: pageY - 22, width: 180, height: 44 }
+        : null;
+    if (target && typeof target.measureInWindow === 'function') {
+      target.measureInWindow((x, y, width, height) => {
+        const measured =
+          width > 0 && height > 0 ? { x, y, width, height } : fallbackBox;
+        setSelectedAnchor(measured);
+        setSelectedMsg(item);
+      });
+    } else {
+      setSelectedAnchor(fallbackBox);
+      setSelectedMsg(item);
+    }
+  };
+
+  const startReply = (item) => {
+    closeMessageMenu();
     setReplyToMsg(item);
     setTimeout(() => inputRef.current?.focus(), 40);
   };
@@ -1139,7 +1168,7 @@ export function ChatRoomScreen({
                   return (
                     <Pressable
                       onPress={openMedia}
-                      onLongPress={() => setSelectedMsg(item)}
+                      onLongPress={(e) => openMessageMenu(item, e)}
                       style={({ pressed }) => [
                         styles.sharedCard,
                         {
@@ -1260,7 +1289,7 @@ export function ChatRoomScreen({
                 {!item.meme && Boolean(item.text) && (
                   <Pressable
                     onPress={() => (selectMode ? toggleSelectedId(item.id) : handleBubbleTap(item))}
-                    onLongPress={() => setSelectedMsg(item)}
+                    onLongPress={(e) => openMessageMenu(item, e)}
                     style={[
                       styles.textBubble,
                       isMe
@@ -1387,82 +1416,88 @@ export function ChatRoomScreen({
       )}
       </View>
 
-      {/* Long-Press Quick Reaction, Reply, Select & Delete Bar */}
-      {selectedMsg && (
-        <View
-          style={[
-            styles.msgActionBar,
-            { backgroundColor: theme.surface2, borderTopColor: theme.line },
-          ]}
-        >
-          <View style={styles.reactRow}>
-            {QUICK_REACTIONS.map((emoji) => (
-              <Pressable
-                key={emoji}
-                onPress={() => {
-                  onReactMessage?.(selectedMsg, emoji);
-                  setSelectedMsg(null);
-                }}
-                style={[
-                  styles.reactChip,
-                  selectedMsg.reaction === emoji && {
-                    backgroundColor: theme.reactionSoft,
-                    borderColor: theme.reactionBorder,
-                    borderWidth: 1,
-                  },
-                ]}
-              >
-                <Text style={{ fontSize: 18 }}>{emoji}</Text>
-              </Pressable>
-            ))}
-          </View>
-          <Pressable
-            onPress={() => startReply(selectedMsg)}
-            style={[styles.replyActionBtn, { backgroundColor: theme.accentSoft }]}
-          >
-            <Ionicons name="arrow-undo-outline" size={14} color={theme.accentInk} />
-            <Text style={{ color: theme.accentInk, fontSize: 12, fontFamily: FONTS.bold }}>
-              Reply
-            </Text>
-          </Pressable>
-          <Pressable
-            onPress={() => {
-              const id = selectedMsg.id;
-              setSelectedMsg(null);
-              setSelectMode(true);
-              setSelectedIds(new Set([id]));
-            }}
-            hitSlop={6}
-            accessibilityLabel="Select messages"
-          >
-            <Ionicons name="checkmark-circle-outline" size={19} color={theme.inkSecondary} />
-          </Pressable>
-          <Pressable
-            onPress={() => {
-              const msg = selectedMsg;
-              setSelectedMsg(null);
-              const numericId =
-                typeof msg.id === 'number' || /^\d+$/.test(String(msg.id)) ? Number(msg.id) : null;
-              if (!numericId) return;
-              Alert.alert('Delete message?', 'This will delete the message for both participants.', [
-                { text: 'Cancel', style: 'cancel' },
+      {/* Anchored Floating Reaction Pill & Single-Column Action Menu */}
+      <MessageContextMenu
+        visible={Boolean(selectedMsg)}
+        message={selectedMsg}
+        anchor={selectedAnchor}
+        theme={theme}
+        reactions={QUICK_REACTIONS}
+        keyboardBottomOffset={Platform.OS === 'android' ? androidKbOffset : keyboardOpen ? keyboardHeight : 0}
+        onClose={closeMessageMenu}
+        onReact={(emoji) => {
+          const msg = selectedMsg;
+          closeMessageMenu();
+          if (msg) onReactMessage?.(msg, emoji);
+        }}
+        actions={
+          selectedMsg
+            ? [
                 {
-                  text: 'Delete',
-                  style: 'destructive',
-                  onPress: () => onDeleteMessages?.({ mode: 'selected', message_ids: [numericId] }),
+                  id: 'reply',
+                  label: 'Reply',
+                  icon: 'arrow-undo-outline',
+                  onPress: () => startReply(selectedMsg),
                 },
-              ]);
-            }}
-            hitSlop={6}
-            accessibilityLabel="Delete message"
-          >
-            <Ionicons name="trash-outline" size={19} color="#EF4444" />
-          </Pressable>
-          <Pressable onPress={() => setSelectedMsg(null)} hitSlop={8}>
-            <Ionicons name="close" size={18} color={theme.muted} />
-          </Pressable>
-        </View>
-      )}
+                ...(selectedMsg.text || selectedMsg.meme
+                  ? [
+                      {
+                        id: 'share',
+                        label: 'Share',
+                        icon: 'share-outline',
+                        onPress: () => {
+                          const msg = selectedMsg;
+                          closeMessageMenu();
+                          const mediaUrl = msg.meme ? resolveMediaUrl(msg.meme, apiUrl) : '';
+                          const content = [msg.text, mediaUrl].filter(Boolean).join('\n');
+                          if (content) Share.share({ message: content }).catch(() => {});
+                        },
+                      },
+                    ]
+                  : []),
+                {
+                  id: 'select',
+                  label: 'Select',
+                  icon: 'checkmark-circle-outline',
+                  onPress: () => {
+                    const id = selectedMsg.id;
+                    closeMessageMenu();
+                    setSelectMode(true);
+                    setSelectedIds(new Set([id]));
+                  },
+                },
+                {
+                  id: 'delete',
+                  label: 'Delete',
+                  icon: 'trash-outline',
+                  danger: true,
+                  onPress: () => {
+                    const msg = selectedMsg;
+                    closeMessageMenu();
+                    const numericId =
+                      typeof msg.id === 'number' || /^\d+$/.test(String(msg.id))
+                        ? Number(msg.id)
+                        : null;
+                    if (!numericId) return;
+                    Alert.alert(
+                      'Delete message?',
+                      'This will delete the message for both participants.',
+                      [
+                        { text: 'Cancel', style: 'cancel' },
+                        {
+                          text: 'Delete',
+                          style: 'destructive',
+                          onPress: () =>
+                            onDeleteMessages?.({ mode: 'selected', message_ids: [numericId] }),
+                        },
+                      ]
+                    );
+                  },
+                },
+              ]
+            : []
+        }
+      />
 
       {/* Reply Preview */}
       {replyToMsg && (
