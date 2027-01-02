@@ -1547,6 +1547,7 @@ function PeopleDirectory({
   contacts,
   followingIds,
   followerIds,
+  apiUrl = DEFAULT_API_URL,
   theme,
   refreshing = false,
   onRefresh,
@@ -1672,8 +1673,14 @@ function PeopleDirectory({
         renderItem={({ item }) => {
           const isOnline = item.status === 'Online' || item.status === 'Typing...';
           const meta = getRelationshipMeta(item, followingIds, followerIds);
-          const subtitle = meta.isMutual
-            ? 'Mutuals'
+          const bannerUri = item.banner_url ? resolveMediaUrl(item.banner_url, apiUrl) : '';
+          const accentTint =
+            typeof item.color === 'string' && /^#[0-9a-fA-F]{6}$/.test(item.color.trim())
+              ? item.color.trim()
+              : theme.accent;
+          const headlineText = (item.specialty || item.bio || item.handle || '').trim();
+          const socialText = meta.isMutual
+            ? 'Mutual connection'
             : meta.followsViewer
               ? 'Follows you'
               : `${meta.followersCount} ${meta.followersCount === 1 ? 'follower' : 'followers'}`;
@@ -1685,6 +1692,36 @@ function PeopleDirectory({
                 { backgroundColor: theme.surface, borderColor: theme.line },
               ]}
             >
+              {/* Top Cover Banner */}
+              <Pressable
+                onPress={() => onOpenUserProfile?.(item)}
+                style={[styles.peopleBannerWrap, { backgroundColor: `${accentTint}28` }]}
+              >
+                {Boolean(bannerUri) ? (
+                  <Image
+                    source={{ uri: bannerUri }}
+                    style={styles.peopleBannerImg}
+                    resizeMode="cover"
+                  />
+                ) : (
+                  <View style={styles.peopleBannerFallback}>
+                    <View
+                      style={[
+                        styles.peopleBannerBlobLg,
+                        { backgroundColor: `${accentTint}38` },
+                      ]}
+                    />
+                    <View
+                      style={[
+                        styles.peopleBannerBlobSm,
+                        { backgroundColor: `${accentTint}52` },
+                      ]}
+                    />
+                  </View>
+                )}
+              </Pressable>
+
+              {/* Translucent Circular Dismiss Button */}
               {!normalizedPeople && (
                 <Pressable
                   onPress={() => handleDismiss(item.id)}
@@ -1692,63 +1729,108 @@ function PeopleDirectory({
                   style={styles.peopleDismissBtn}
                   accessibilityLabel={`Dismiss ${item.name}`}
                 >
-                  <Ionicons name="close" size={16} color={theme.muted} />
+                  <Ionicons name="close" size={14} color="#FFFFFF" />
                 </Pressable>
               )}
 
-              <Pressable
-                onPress={() => onOpenUserProfile?.(item)}
-                style={styles.peopleCardMain}
-              >
-                <Avatar person={item} size={64} online={isOnline} theme={theme} />
-                <View style={styles.peopleNameRow}>
-                  <Text
-                    numberOfLines={1}
-                    style={[styles.peopleGridName, { color: theme.ink }]}
-                  >
-                    {item.name}
-                  </Text>
-                  {Boolean(item.verified) && (
-                    <Ionicons name="checkmark-circle" size={14} color={theme.accent} />
-                  )}
-                </View>
-                <Text
-                  numberOfLines={1}
-                  style={[styles.peopleGridHandle, { color: theme.muted }]}
+              {/* Card Body */}
+              <View style={styles.peopleCardBody}>
+                <Pressable
+                  onPress={() => onOpenUserProfile?.(item)}
+                  style={styles.peopleCardMain}
                 >
-                  {item.handle}
-                </Text>
-                <Text
-                  numberOfLines={1}
-                  style={[
-                    styles.peopleGridSub,
-                    { color: meta.followsViewer ? theme.accent : theme.muted },
+                  <View
+                    style={[
+                      styles.peopleAvatarRing,
+                      {
+                        borderColor: theme.surface,
+                        backgroundColor: theme.surface,
+                      },
+                    ]}
+                  >
+                    <Avatar
+                      person={item}
+                      size={74}
+                      online={isOnline}
+                      theme={theme}
+                      apiUrl={apiUrl}
+                    />
+                  </View>
+
+                  <View style={styles.peopleNameRow}>
+                    <Text
+                      numberOfLines={1}
+                      style={[styles.peopleGridName, { color: theme.ink }]}
+                    >
+                      {item.name}
+                    </Text>
+                    {Boolean(item.verified) && (
+                      <Ionicons
+                        name="checkmark-circle"
+                        size={14}
+                        color={theme.accent}
+                      />
+                    )}
+                  </View>
+
+                  <Text
+                    numberOfLines={2}
+                    style={[styles.peopleGridHandle, { color: theme.muted }]}
+                  >
+                    {headlineText}
+                  </Text>
+
+                  <View style={styles.peopleMetaRow}>
+                    <Ionicons
+                      name={
+                        meta.isMutual || meta.followsViewer
+                          ? 'people-outline'
+                          : 'person-outline'
+                      }
+                      size={12}
+                      color={meta.followsViewer || meta.isMutual ? theme.accent : theme.muted}
+                    />
+                    <Text
+                      numberOfLines={1}
+                      style={[
+                        styles.peopleGridSub,
+                        {
+                          color:
+                            meta.followsViewer || meta.isMutual
+                              ? theme.accent
+                              : theme.muted,
+                        },
+                      ]}
+                    >
+                      {socialText}
+                    </Text>
+                  </View>
+                </Pressable>
+
+                <Pressable
+                  onPress={() => onToggleFollow?.(item)}
+                  style={({ pressed }) => [
+                    styles.peopleGridFollowBtn,
+                    {
+                      backgroundColor: 'transparent',
+                      borderColor: meta.isFollowing
+                        ? theme.lineStrong || theme.line
+                        : theme.accent,
+                      opacity: pressed ? 0.72 : 1,
+                    },
                   ]}
                 >
-                  {subtitle}
-                </Text>
-              </Pressable>
-
-              <Pressable
-                onPress={() => onToggleFollow?.(item)}
-                style={[
-                  styles.peopleGridFollowBtn,
-                  {
-                    backgroundColor: meta.isFollowing ? theme.surface2 : theme.accent,
-                    borderColor: meta.isFollowing ? theme.lineStrong : theme.accent,
-                  },
-                ]}
-              >
-                <Text
-                  style={{
-                    color: meta.isFollowing ? theme.ink : '#ffffff',
-                    fontSize: 13,
-                    fontFamily: FONTS.bold,
-                  }}
-                >
-                  {meta.label}
-                </Text>
-              </Pressable>
+                  <Text
+                    style={{
+                      color: meta.isFollowing ? theme.muted : theme.accent,
+                      fontSize: 13.5,
+                      fontFamily: FONTS.bold,
+                    }}
+                  >
+                    {meta.label}
+                  </Text>
+                </Pressable>
+              </View>
             </View>
           );
         }}
@@ -2191,6 +2273,7 @@ export function CommunityScreen({
           contacts={contacts}
           followingIds={followingIds}
           followerIds={followerIds}
+          apiUrl={apiUrl}
           theme={theme}
           refreshing={refreshing}
           onRefresh={onRefresh}
@@ -2581,7 +2664,7 @@ const styles = StyleSheet.create({
     paddingBottom: 104,
   },
   peopleGridRow: {
-    gap: 10,
+    justifyContent: 'space-between',
     marginBottom: 10,
   },
   peopleSectionHeader: {
@@ -2592,63 +2675,115 @@ const styles = StyleSheet.create({
     paddingHorizontal: 2,
   },
   peopleSectionTitle: {
-    fontSize: 14,
+    fontSize: 14.5,
     fontFamily: FONTS.displayBold,
   },
   peopleGridCard: {
-    flex: 1,
-    borderRadius: 16,
+    width: '48.6%',
+    borderRadius: 14,
     borderWidth: 1,
-    paddingHorizontal: 12,
-    paddingTop: 16,
-    paddingBottom: 12,
-    alignItems: 'center',
+    overflow: 'hidden',
     position: 'relative',
+  },
+  peopleBannerWrap: {
+    width: '100%',
+    height: 60,
+    overflow: 'hidden',
+  },
+  peopleBannerImg: {
+    width: '100%',
+    height: '100%',
+  },
+  peopleBannerFallback: {
+    flex: 1,
+    position: 'relative',
+    overflow: 'hidden',
+  },
+  peopleBannerBlobLg: {
+    position: 'absolute',
+    width: 110,
+    height: 110,
+    borderRadius: 55,
+    top: -46,
+    left: -26,
+  },
+  peopleBannerBlobSm: {
+    position: 'absolute',
+    width: 72,
+    height: 72,
+    borderRadius: 36,
+    bottom: -36,
+    right: -12,
   },
   peopleDismissBtn: {
     position: 'absolute',
-    top: 8,
-    right: 8,
-    width: 24,
-    height: 24,
-    borderRadius: 12,
+    top: 7,
+    right: 7,
+    width: 26,
+    height: 26,
+    borderRadius: 13,
+    backgroundColor: 'rgba(15, 23, 42, 0.58)',
     alignItems: 'center',
     justifyContent: 'center',
-    zIndex: 2,
+    zIndex: 4,
+  },
+  peopleCardBody: {
+    flex: 1,
+    paddingHorizontal: 10,
+    paddingBottom: 12,
+    alignItems: 'center',
+    justifyContent: 'space-between',
   },
   peopleCardMain: {
     alignItems: 'center',
     width: '100%',
     marginBottom: 12,
   },
+  peopleAvatarRing: {
+    marginTop: -38,
+    borderRadius: 999,
+    borderWidth: 3,
+    padding: 0,
+  },
   peopleNameRow: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
     gap: 4,
-    marginTop: 10,
+    marginTop: 8,
     maxWidth: '100%',
   },
   peopleGridName: {
     fontSize: 14,
-    fontFamily: FONTS.bold,
+    fontFamily: FONTS.displayBold,
     flexShrink: 1,
   },
   peopleGridHandle: {
-    fontSize: 12,
-    fontFamily: FONTS.medium,
+    fontSize: 11.5,
+    fontFamily: FONTS.regular,
+    lineHeight: 15.5,
+    textAlign: 'center',
     marginTop: 2,
+    minHeight: 31,
+  },
+  peopleMetaRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 4,
+    marginTop: 6,
+    maxWidth: '100%',
   },
   peopleGridSub: {
     fontSize: 11,
     fontFamily: FONTS.semibold,
-    marginTop: 4,
+    flexShrink: 1,
   },
   peopleGridFollowBtn: {
     width: '100%',
-    height: 36,
-    borderRadius: 10,
-    borderWidth: 1,
+    height: 35,
+    borderRadius: 999,
+    borderWidth: 1.5,
     alignItems: 'center',
     justifyContent: 'center',
   },
