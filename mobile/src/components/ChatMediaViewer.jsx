@@ -23,6 +23,10 @@ import { FONTS } from '../theme/fonts';
 function ChatMediaViewerInner({ item, apiUrl, onClose }) {
   const { width: screenWidth, height: screenHeight } = useWindowDimensions();
   const insets = useSafeAreaInsets();
+  const [containerSize, setContainerSize] = useState({
+    width: screenWidth,
+    height: screenHeight,
+  });
   const [chromeVisible, setChromeVisible] = useState(true);
   const [loading, setLoading] = useState(!isVideoMedia(item?.url, item?.media_type));
   const [imgError, setImgError] = useState(false);
@@ -32,6 +36,9 @@ function ChatMediaViewerInner({ item, apiUrl, onClose }) {
   const [fadeAnim] = useState(() => new Animated.Value(0));
   const [dragY] = useState(() => new Animated.Value(0));
   const [panHandlers, setPanHandlers] = useState({});
+
+  const viewW = containerSize.width > 0 ? containerSize.width : screenWidth;
+  const viewH = containerSize.height > 0 ? containerSize.height : screenHeight;
 
   useEffect(() => {
     onCloseRef.current = onClose;
@@ -55,7 +62,7 @@ function ChatMediaViewerInner({ item, apiUrl, onClose }) {
         useNativeDriver: true,
       }),
       Animated.timing(dragY, {
-        toValue: Math.max(100, screenHeight * 0.2),
+        toValue: Math.max(100, viewH * 0.2),
         duration: 145,
         useNativeDriver: true,
       }),
@@ -123,6 +130,16 @@ function ChatMediaViewerInner({ item, apiUrl, onClose }) {
 
   return (
     <Animated.View
+      onLayout={(e) => {
+        const { width, height } = e.nativeEvent.layout;
+        if (width > 0 && height > 0) {
+          setContainerSize((prev) =>
+            Math.abs(prev.width - width) < 1 && Math.abs(prev.height - height) < 1
+              ? prev
+              : { width, height }
+          );
+        }
+      }}
       style={[
         styles.overlayRoot,
         {
@@ -141,8 +158,8 @@ function ChatMediaViewerInner({ item, apiUrl, onClose }) {
             position: 'absolute',
             top: -24,
             left: -24,
-            right: -24,
-            bottom: -24,
+            width: viewW + 48,
+            height: viewH + 48,
             opacity: 0.42,
           }}
         />
@@ -159,20 +176,20 @@ function ChatMediaViewerInner({ item, apiUrl, onClose }) {
         ]}
       />
 
-      {/* Focused Media Stage (no elevation/shadow wrapper so Android renders crisp every time) */}
+      {/* Focused Media Stage (explicit numeric dimensions prevent Android collapse to 0px) */}
       <Animated.View
         style={[
           styles.mediaStage,
           {
-            flex: 1,
-            width: '100%',
+            width: viewW,
+            height: viewH,
             transform: [{ translateY: dragY }],
           },
         ]}
         {...panHandlers}
       >
         <Pressable
-          style={[styles.mediaTapWrap, { flex: 1, width: '100%' }]}
+          style={[styles.mediaTapWrap, { width: viewW, height: viewH }]}
           onPress={() => {
             if (!isVideo) setChromeVisible((prev) => !prev);
           }}
@@ -180,7 +197,7 @@ function ChatMediaViewerInner({ item, apiUrl, onClose }) {
           {isVideo ? (
             <VideoMemePlayer
               uri={resolvedUri}
-              style={{ width: screenWidth, height: Math.round(screenHeight * 0.82) }}
+              style={{ width: viewW, height: Math.round(viewH * 0.82) }}
               contentFit="contain"
               autoPlay
               loop
@@ -202,14 +219,15 @@ function ChatMediaViewerInner({ item, apiUrl, onClose }) {
                 setLoading(true);
                 setImgError(false);
               }}
+              onLoad={() => setLoading(false)}
               onLoadEnd={() => setLoading(false)}
               onError={() => {
                 setLoading(false);
                 setImgError(true);
               }}
               style={{
-                width: '100%',
-                height: '100%',
+                width: viewW,
+                height: viewH,
               }}
             />
           )}
