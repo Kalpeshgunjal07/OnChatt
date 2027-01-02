@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
+  Alert,
   Animated,
   BackHandler,
   Dimensions,
@@ -10,11 +11,13 @@ import {
   KeyboardAvoidingView,
   Platform,
   Pressable,
+  Share,
   StyleSheet,
   Text,
   TextInput,
   View,
 } from 'react-native';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { getModalTopInset } from '../utils/safeArea';
 import * as ImagePicker from 'expo-image-picker';
@@ -25,6 +28,14 @@ import { CircleOutlineButton } from '../components/BentoCards';
 import { CallsModal } from '../components/CallsModal';
 import { ChatMemeExploreModal } from '../components/ChatMemeExploreModal';
 import { FullEmojiPicker } from '../components/FullEmojiPicker';
+import {
+  CHAT_THEME_PRESETS,
+  ChatOptionsSheet,
+  ChatThemeSheet,
+  DeleteMessagesSheet,
+  MediaLinksDocsSheet,
+  WALLPAPER_DIM_LEVELS,
+} from '../components/ChatMenuSheets';
 import { uploadMediaFile } from '../api/mediaUpload';
 import { FONTS } from '../theme/fonts';
 import { formatLocalMessageTime, parseUtcMs } from '../utils/time';
@@ -79,6 +90,7 @@ export function ChatRoomScreen({
   draft,
   theme,
   isMuted = false,
+  isBlocked = false,
   isPeerTyping = false,
   isSavedMessages = false,
   onTypingChange,
@@ -91,6 +103,9 @@ export function ChatRoomScreen({
   onSendMessage,
   onSendMeme,
   onReactMessage,
+  onDeleteMessages,
+  onToggleMute,
+  onToggleBlock,
   onSendMemeToContact,
   onOpenUserProfile,
   savedPosts = [],
@@ -111,6 +126,151 @@ export function ChatRoomScreen({
   const [selectedMsg, setSelectedMsg] = useState(null);
   const [replyToMsg, setReplyToMsg] = useState(null);
   const [callState, setCallState] = useState(null);
+
+  // 3-dot menu sheets, multi-select deletion, wallpaper theme & jump-to-bottom state
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [deleteSheetOpen, setDeleteSheetOpen] = useState(false);
+  const [mediaSheetOpen, setMediaSheetOpen] = useState(false);
+  const [themeSheetOpen, setThemeSheetOpen] = useState(false);
+  const [selectMode, setSelectMode] = useState(false);
+  const [selectedIds, setSelectedIds] = useState(() => new Set());
+  const [chatTheme, setChatTheme] = useState({
+    presetId: 'default',
+    imageUri: '',
+    dimLevel: 'medium',
+    bubbleColor: '',
+  });
+  const [showScrollBottom, setShowScrollBottom] = useState(false);
+  const nearBottomRef = useRef(true);
+
+  const chatThemeKey = `onchatt_chat_theme_v1_${String(contact?.id || 'default').toLowerCase()}`;
+
+  useEffect(() => {
+    let active = true;
+    AsyncStorage.getItem(chatThemeKey)
+      .then((raw) => {
+        if (!active || !raw) return;
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === 'object') {
+          setChatTheme({
+            presetId: parsed.presetId || 'default',
+            imageUri: parsed.imageUri || '',
+            dimLevel: parsed.dimLevel || 'medium',
+            bubbleColor: parsed.bubbleColor || '',
+          });
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [chatThemeKey]);
+
+  const updateChatTheme = (nextTheme) => {
+    setChatTheme(nextTheme);
+    AsyncStorage.setItem(chatThemeKey, JSON.stringify(nextTheme)).catch(() => {});
+    onNotify?.('Chat theme updated');
+  };
+
+  const activePreset =
+    CHAT_THEME_PRESETS.find((p) => p.id === chatTheme.presetId) || CHAT_THEME_PRESETS[0];
+  const isDarkSurface = String(theme.canvas || '').toLowerCase() < '#888888';
+  const customBgColor = !chatTheme.imageUri
+    ? isDarkSurface
+      ? activePreset.darkBg
+      : activePreset.lightBg
+    : null;
+  const activeDimOpacity =
+    (WALLPAPER_DIM_LEVELS.find((l) => l.id === chatTheme.dimLevel) || WALLPAPER_DIM_LEVELS[1])
+      .opacity;
+  const myBubbleBg = chatTheme.bubbleColor || theme.bubbleMeBg;
+  const myBubbleText = '#ffffff';
+
+  const toggleSelectedId = (msgId) => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(msgId)) next.delete(msgId);
+      else next.add(msgId);
+      return next;
+    });
+  };
+
+  const exitSelectMode = () => {
+    setSelectMode(false);
+    setSelectedIds(new Set());
+  };
+
+  const handleConfirmSelectedDelete = () => {
+    const ids = Array.from(selectedIds).filter((id) => typeof id === 'number' || /^\d+$/.test(String(id))).map(Number);
+    if (ids.length === 0) {
+      exitSelectMode();
+      return;
+    }
+    Alert.alert(
+      `Delete ${ids.length} message${ids.length === 1 ? '' : 's'}?`,
+      'Selected messages will be removed for both participants.',
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: 'Delete',
+          style: 'destructive',
+          onPress: async () => {
+            await onDeleteMessages?.({ mode: 'selected', message_ids: ids });
+            exitSelectMode();
+          },
+        },
+      ]
+    );
+  };
+
+  const handleExportChat = async () => {
+    if (!messages || messages.length === 0) {
+      onNotify?.('No messages to export yet');
+      return;
+    }
+    const header = isSavedMessages
+      ? 'OnChatt — Saved Messages Export'
+      : `OnChatt — Chat with ${contact.name || contact.handle || 'User'}`;
+    const lines = messages.map((m) => {
+      const when = formatLocalMessageTime(m.created_at, m.time);
+      const sender = m.from === 'me' ? 'You' : contact.name || 'Friend';
+      const body =
+        m.text && !String(m.text).startsWith('e2ee:v1:')
+          ? m.text
+          : m.meme
+            ? `[${isVideoMedia(m.meme, m.media_type) ? 'Video' : 'Media'}]`
+            : '[Message]';
+      return `[${when}] ${sender}: ${body}`;
+    });
+    try {
+      await Share.share({
+        title: header,
+        message: `${header}\n${'—'.repeat(28)}\n${lines.join('\n')}`,
+      });
+    } catch {
+      // User dismissed share sheet
+    }
+  };
+
+  const handleBlockConfirm = () => {
+    if (isSavedMessages) return;
+    if (isBlocked) {
+      onToggleBlock?.(contact, false);
+      return;
+    }
+    Alert.alert(
+      `Block ${contact.name || 'this user'}?`,
+      'You will no longer exchange messages with each other until unblocked.',
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: 'Block',
+          style: 'destructive',
+          onPress: () => onToggleBlock?.(contact, true),
+        },
+      ]
+    );
+  };
 
   const startCall = async (type) => {
     setCallState({ type, isMock: true, callId: null });
@@ -458,113 +618,162 @@ export function ChatRoomScreen({
           },
         ]}
       >
-        <CircleOutlineButton
-          icon="arrow-back"
-          onPress={onBack}
-          theme={theme}
-          accessibilityLabel="Back to chats"
-        />
-
-        <Pressable
-          disabled={isSavedMessages}
-          onPress={() => (onOpenUserProfile ? onOpenUserProfile(contact) : onOpenDetails?.())}
-          style={({ pressed }) => [styles.headerPerson, !isSavedMessages && pressed && { opacity: 0.78 }]}
-          accessibilityLabel={isSavedMessages ? 'Saved Messages' : `View ${contact.name}'s profile`}
-        >
-          {isSavedMessages ? (
-            <View
-              style={{
-                width: 40,
-                height: 40,
-                borderRadius: 20,
-                alignItems: 'center',
-                justifyContent: 'center',
-                backgroundColor: theme.accentSoft,
-                borderWidth: 1,
-                borderColor: theme.accentBorder,
+        {selectMode ? (
+          <>
+            <CircleOutlineButton
+              icon="close"
+              onPress={exitSelectMode}
+              theme={theme}
+              accessibilityLabel="Cancel selection"
+            />
+            <Text style={[styles.headerName, { color: theme.ink, flex: 1 }]}>
+              {selectedIds.size} selected
+            </Text>
+            <Pressable
+              onPress={() => {
+                const allIds = visibleMessages.map((m) => m.id);
+                setSelectedIds((prev) =>
+                  prev.size === allIds.length ? new Set() : new Set(allIds)
+                );
               }}
-            >
-              <Ionicons name="bookmark" size={18} color={theme.accentInk} />
-            </View>
-          ) : (
-            <Avatar person={contact} size={40} online={isOnline} theme={theme} apiUrl={apiUrl} />
-          )}
-          <View style={{ flex: 1 }}>
-            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-              <Text style={[styles.headerName, { color: theme.ink }]} numberOfLines={1}>
-                {isSavedMessages ? 'Saved Messages' : contact.name}
-              </Text>
-              {!isSavedMessages && isMuted && (
-                <Ionicons name="notifications-off" size={13} color={theme.muted} />
-              )}
-            </View>
-            <Text
               style={[
-                styles.headerStatus,
+                styles.circleHeaderBtn,
+                { width: 'auto', paddingHorizontal: 12, backgroundColor: 'transparent', borderColor: theme.line },
+              ]}
+            >
+              <Text style={{ fontSize: 12, fontFamily: FONTS.bold, color: theme.ink }}>
+                {selectedIds.size === visibleMessages.length && visibleMessages.length > 0
+                  ? 'None'
+                  : 'All'}
+              </Text>
+            </Pressable>
+            <Pressable
+              disabled={selectedIds.size === 0}
+              onPress={handleConfirmSelectedDelete}
+              style={[
+                styles.circleHeaderBtn,
                 {
-                  color: isSavedMessages
-                    ? theme.muted
-                    : isPeerTyping || isOnline
-                      ? theme.green
-                      : theme.muted,
+                  backgroundColor: selectedIds.size > 0 ? 'rgba(239,68,68,0.12)' : theme.surface,
+                  borderColor: selectedIds.size > 0 ? 'rgba(239,68,68,0.35)' : theme.line,
+                  opacity: selectedIds.size > 0 ? 1 : 0.45,
                 },
               ]}
-              numberOfLines={1}
+              accessibilityLabel="Delete selected messages"
             >
-              {isSavedMessages
-                ? 'Only you can see this'
-                : isPeerTyping
-                  ? 'typing...'
-                  : contact.status && contact.status.toLowerCase() !== 'offline'
-                    ? contact.status
-                    : formatLastSeen(contact.last_seen)}
-            </Text>
-          </View>
-        </Pressable>
-
-        <View style={styles.headerActions}>
-          {!isSavedMessages && (
-            <>
-              <Pressable
-                onPress={() => startCall('audio')}
-                style={[
-                  styles.circleHeaderBtn,
-                  { backgroundColor: theme.surface, borderColor: theme.line },
-                ]}
-                accessibilityLabel="Voice call"
-              >
-                <Ionicons name="call-outline" size={18} color={theme.ink} />
-              </Pressable>
-              <Pressable
-                onPress={() => startCall('video')}
-                style={[
-                  styles.circleHeaderBtn,
-                  { backgroundColor: theme.surface, borderColor: theme.line },
-                ]}
-                accessibilityLabel="Video call"
-              >
-                <Ionicons name="videocam-outline" size={19} color={theme.ink} />
-              </Pressable>
-            </>
-          )}
-          <Pressable
-            onPress={onToggleSearch}
-            style={[
-              styles.circleHeaderBtn,
-              {
-                backgroundColor: searchOpen ? theme.accentSoft : theme.surface,
-                borderColor: searchOpen ? theme.accent : theme.line,
-              },
-            ]}
-            accessibilityLabel="Search messages"
-          >
-            <Ionicons
-              name="search"
-              size={18}
-              color={searchOpen ? theme.accentInk : theme.ink}
+              <Ionicons name="trash-outline" size={18} color="#EF4444" />
+            </Pressable>
+          </>
+        ) : (
+          <>
+            <CircleOutlineButton
+              icon="arrow-back"
+              onPress={onBack}
+              theme={theme}
+              accessibilityLabel="Back to chats"
             />
-          </Pressable>
-        </View>
+
+            <Pressable
+              disabled={isSavedMessages}
+              onPress={() => (onOpenUserProfile ? onOpenUserProfile(contact) : onOpenDetails?.())}
+              style={({ pressed }) => [styles.headerPerson, !isSavedMessages && pressed && { opacity: 0.78 }]}
+              accessibilityLabel={isSavedMessages ? 'Saved Messages' : `View ${contact.name}'s profile`}
+            >
+              {isSavedMessages ? (
+                <View
+                  style={{
+                    width: 40,
+                    height: 40,
+                    borderRadius: 20,
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    backgroundColor: theme.accentSoft,
+                    borderWidth: 1,
+                    borderColor: theme.accentBorder,
+                  }}
+                >
+                  <Ionicons name="bookmark" size={18} color={theme.accentInk} />
+                </View>
+              ) : (
+                <Avatar person={contact} size={40} online={isOnline} theme={theme} apiUrl={apiUrl} />
+              )}
+              <View style={{ flex: 1 }}>
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                  <Text style={[styles.headerName, { color: theme.ink }]} numberOfLines={1}>
+                    {isSavedMessages ? 'Saved Messages' : contact.name}
+                  </Text>
+                  {!isSavedMessages && isMuted && (
+                    <Ionicons name="notifications-off" size={13} color={theme.muted} />
+                  )}
+                </View>
+                <Text
+                  style={[
+                    styles.headerStatus,
+                    {
+                      color: isSavedMessages
+                        ? theme.muted
+                        : isPeerTyping || isOnline
+                          ? theme.green
+                          : theme.muted,
+                    },
+                  ]}
+                  numberOfLines={1}
+                >
+                  {isSavedMessages
+                    ? 'Only you can see this'
+                    : isPeerTyping
+                      ? 'typing...'
+                      : contact.status && contact.status.toLowerCase() !== 'offline'
+                        ? contact.status
+                        : formatLastSeen(contact.last_seen)}
+                </Text>
+              </View>
+            </Pressable>
+
+            <View style={styles.headerActions}>
+              {!isSavedMessages && (
+                <>
+                  <Pressable
+                    onPress={() => startCall('audio')}
+                    style={[
+                      styles.circleHeaderBtn,
+                      { backgroundColor: theme.surface, borderColor: theme.line },
+                    ]}
+                    accessibilityLabel="Voice call"
+                  >
+                    <Ionicons name="call-outline" size={18} color={theme.ink} />
+                  </Pressable>
+                  <Pressable
+                    onPress={() => startCall('video')}
+                    style={[
+                      styles.circleHeaderBtn,
+                      { backgroundColor: theme.surface, borderColor: theme.line },
+                    ]}
+                    accessibilityLabel="Video call"
+                  >
+                    <Ionicons name="videocam-outline" size={19} color={theme.ink} />
+                  </Pressable>
+                </>
+              )}
+              <Pressable
+                onPress={() => setMenuOpen(true)}
+                style={[
+                  styles.circleHeaderBtn,
+                  {
+                    backgroundColor: menuOpen ? theme.accentSoft : theme.surface,
+                    borderColor: menuOpen ? theme.accent : theme.line,
+                  },
+                ]}
+                accessibilityLabel="Chat options"
+              >
+                <Ionicons
+                  name="ellipsis-vertical"
+                  size={18}
+                  color={menuOpen ? theme.accentInk : theme.ink}
+                />
+              </Pressable>
+            </View>
+          </>
+        )}
       </View>
 
       {/* In-chat search */}
@@ -600,7 +809,28 @@ export function ChatRoomScreen({
         </View>
       )}
 
-      {/* Messages */}
+      {/* Messages + Wallpaper Backdrop */}
+      <View style={{ flex: 1, backgroundColor: customBgColor || theme.canvas }}>
+        {Boolean(chatTheme.imageUri) && (
+          <>
+            <Image
+              source={{ uri: chatTheme.imageUri }}
+              style={StyleSheet.absoluteFillObject}
+              resizeMode="cover"
+            />
+            <View
+              pointerEvents="none"
+              style={[
+                StyleSheet.absoluteFillObject,
+                {
+                  backgroundColor: isDarkSurface
+                    ? `rgba(0,0,0,${activeDimOpacity})`
+                    : `rgba(255,255,255,${activeDimOpacity})`,
+                },
+              ]}
+            />
+          </>
+        )}
       <FlatList
         ref={listRef}
         data={visibleMessages}
@@ -608,6 +838,16 @@ export function ChatRoomScreen({
         initialNumToRender={18}
         maxToRenderPerBatch={14}
         windowSize={7}
+        scrollEventThrottle={100}
+        onScroll={(e) => {
+          const { layoutMeasurement, contentOffset, contentSize } = e.nativeEvent;
+          const distFromBottom = contentSize.height - (layoutMeasurement.height + contentOffset.y);
+          const isNearBottom = distFromBottom < 120;
+          nearBottomRef.current = isNearBottom;
+          if (isNearBottom === showScrollBottom) {
+            setShowScrollBottom(!isNearBottom);
+          }
+        }}
         contentContainerStyle={[
           styles.messagesList,
           compactDensity && { paddingVertical: 10 },
@@ -674,15 +914,42 @@ export function ChatRoomScreen({
           const next = visibleMessages[index + 1];
           const isFirst = !prev || prev.from !== item.from;
           const isLast = !next || next.from !== item.from;
+          const isSelected = selectMode && selectedIds.has(item.id);
 
           return (
-            <View
+            <Pressable
+              disabled={!selectMode}
+              onPress={() => toggleSelectedId(item.id)}
               style={[
                 styles.msgRow,
                 isMe ? styles.msgRowMe : styles.msgRowThem,
                 { marginTop: isFirst ? (compactDensity ? 8 : 12) : 3 },
+                selectMode && { alignItems: 'center' },
+                isSelected && {
+                  backgroundColor: isDarkSurface ? 'rgba(29,155,240,0.16)' : 'rgba(29,155,240,0.09)',
+                  borderRadius: 12,
+                  paddingHorizontal: 6,
+                  marginHorizontal: -6,
+                },
               ]}
             >
+              {selectMode && (
+                <View
+                  style={{
+                    width: 22,
+                    height: 22,
+                    borderRadius: 11,
+                    borderWidth: 1.5,
+                    borderColor: isSelected ? theme.accent : theme.lineStrong || theme.muted,
+                    backgroundColor: isSelected ? theme.accent : 'transparent',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    marginRight: 8,
+                  }}
+                >
+                  {isSelected && <Ionicons name="checkmark" size={14} color="#fff" />}
+                </View>
+              )}
               {!isMe && (
                 <View style={styles.avatarSlot}>
                   {isLast && <Avatar person={contact} size={28} theme={theme} apiUrl={apiUrl} />}
@@ -746,7 +1013,7 @@ export function ChatRoomScreen({
                           style={[
                             styles.sharedCaptionFooter,
                             {
-                              backgroundColor: isMe ? theme.bubbleMeBg : theme.surface,
+                              backgroundColor: isMe ? myBubbleBg : theme.surface,
                               borderTopColor: isMe ? 'rgba(255,255,255,0.12)' : theme.line,
                             },
                           ]}
@@ -827,13 +1094,13 @@ export function ChatRoomScreen({
 
                 {!item.meme && Boolean(item.text) && (
                   <Pressable
-                    onPress={() => handleBubbleTap(item)}
+                    onPress={() => (selectMode ? toggleSelectedId(item.id) : handleBubbleTap(item))}
                     onLongPress={() => setSelectedMsg(item)}
                     style={[
                       styles.textBubble,
                       isMe
                         ? {
-                            backgroundColor: theme.bubbleMeBg,
+                            backgroundColor: myBubbleBg,
                             borderBottomRightRadius: 6,
                           }
                         : {
@@ -882,7 +1149,7 @@ export function ChatRoomScreen({
                     <Text
                       style={[
                         styles.bubbleText,
-                        { color: isMe ? theme.bubbleMeText : theme.bubbleThemText },
+                        { color: isMe ? myBubbleText : theme.bubbleThemText },
                       ]}
                     >
                       {typeof item.text === 'string' && item.text.startsWith('e2ee:v1:')
@@ -921,12 +1188,41 @@ export function ChatRoomScreen({
                   )}
                 </View>
               </View>
-            </View>
+            </Pressable>
           );
         }}
       />
+      {showScrollBottom && (
+        <Pressable
+          onPress={() => listRef.current?.scrollToEnd({ animated: true })}
+          style={[
+            {
+              position: 'absolute',
+              right: 14,
+              bottom: 14,
+              width: 38,
+              height: 38,
+              borderRadius: 19,
+              borderWidth: 1,
+              alignItems: 'center',
+              justifyContent: 'center',
+              backgroundColor: theme.surface,
+              borderColor: theme.line,
+              elevation: 4,
+              shadowColor: '#000',
+              shadowOpacity: 0.14,
+              shadowRadius: 6,
+              shadowOffset: { width: 0, height: 2 },
+            },
+          ]}
+          accessibilityLabel="Scroll to latest message"
+        >
+          <Ionicons name="chevron-down" size={20} color={theme.ink} />
+        </Pressable>
+      )}
+      </View>
 
-      {/* Long-Press Quick Reaction & Reply Bar */}
+      {/* Long-Press Quick Reaction, Reply, Select & Delete Bar */}
       {selectedMsg && (
         <View
           style={[
@@ -963,6 +1259,39 @@ export function ChatRoomScreen({
             <Text style={{ color: theme.accentInk, fontSize: 12, fontFamily: FONTS.bold }}>
               Reply
             </Text>
+          </Pressable>
+          <Pressable
+            onPress={() => {
+              const id = selectedMsg.id;
+              setSelectedMsg(null);
+              setSelectMode(true);
+              setSelectedIds(new Set([id]));
+            }}
+            hitSlop={6}
+            accessibilityLabel="Select messages"
+          >
+            <Ionicons name="checkmark-circle-outline" size={19} color={theme.inkSecondary} />
+          </Pressable>
+          <Pressable
+            onPress={() => {
+              const msg = selectedMsg;
+              setSelectedMsg(null);
+              const numericId =
+                typeof msg.id === 'number' || /^\d+$/.test(String(msg.id)) ? Number(msg.id) : null;
+              if (!numericId) return;
+              Alert.alert('Delete message?', 'This will delete the message for both participants.', [
+                { text: 'Cancel', style: 'cancel' },
+                {
+                  text: 'Delete',
+                  style: 'destructive',
+                  onPress: () => onDeleteMessages?.({ mode: 'selected', message_ids: [numericId] }),
+                },
+              ]);
+            }}
+            hitSlop={6}
+            accessibilityLabel="Delete message"
+          >
+            <Ionicons name="trash-outline" size={19} color="#EF4444" />
           </Pressable>
           <Pressable onPress={() => setSelectedMsg(null)} hitSlop={8}>
             <Ionicons name="close" size={18} color={theme.muted} />
@@ -1211,6 +1540,66 @@ export function ChatRoomScreen({
         theme={theme}
         apiUrl={apiUrl}
         onEndCall={endCall}
+      />
+
+      <ChatOptionsSheet
+        visible={menuOpen}
+        theme={theme}
+        isSavedMessages={isSavedMessages}
+        isMuted={isMuted}
+        isBlocked={isBlocked}
+        contactName={contact?.name || ''}
+        onClose={() => setMenuOpen(false)}
+        onSearch={() => onToggleSearch?.()}
+        onViewProfile={() =>
+          onOpenUserProfile ? onOpenUserProfile(contact) : onOpenDetails?.()
+        }
+        onOpenMedia={() => setMediaSheetOpen(true)}
+        onOpenTheme={() => setThemeSheetOpen(true)}
+        onOpenDelete={() => setDeleteSheetOpen(true)}
+        onExportChat={handleExportChat}
+        onToggleMute={() => onToggleMute?.(contact)}
+        onToggleBlock={handleBlockConfirm}
+      />
+
+      <DeleteMessagesSheet
+        visible={deleteSheetOpen}
+        theme={theme}
+        messages={messages}
+        onClose={() => setDeleteSheetOpen(false)}
+        onEnterSelectMode={() => {
+          setSelectMode(true);
+          setSelectedIds(new Set());
+        }}
+        onConfirmDelete={async (payload) => {
+          await onDeleteMessages?.(payload);
+        }}
+      />
+
+      <MediaLinksDocsSheet
+        visible={mediaSheetOpen}
+        theme={theme}
+        messages={messages}
+        apiUrl={apiUrl}
+        onClose={() => setMediaSheetOpen(false)}
+        onPressMedia={(item) => {
+          setExploreInitialItem({
+            url: item.url,
+            media_type: item.isVideo ? 'video' : 'image',
+            title: item.caption || '',
+            author: contact.name || 'Chat',
+            time: item.time,
+          });
+          setMemePickerOpen(true);
+        }}
+      />
+
+      <ChatThemeSheet
+        visible={themeSheetOpen}
+        theme={theme}
+        currentSettings={chatTheme}
+        onClose={() => setThemeSheetOpen(false)}
+        onUpdateSettings={updateChatTheme}
       />
     </RootContainer>
     </Animated.View>

@@ -2888,6 +2888,147 @@ async def react_to_message(
     return res
 
 
+def _parse_iso_utc(raw_val: Optional[str], end_of_day: bool = False) -> Optional[datetime]:
+    if not raw_val:
+        return None
+    s = str(raw_val).strip()
+    if not s:
+        return None
+    try:
+        # Date-only string (YYYY-MM-DD)
+        if len(s) == 10 and s[4] == "-" and s[7] == "-":
+            dt = datetime.strptime(s, "%Y-%m-%d").replace(tzinfo=timezone.utc)
+            if end_of_day:
+                return dt.replace(hour=23, minute=59, second=59, microsecond=999999)
+            return dt
+        norm = s.replace(" ", "T").replace("Z", "+00:00")
+        dt = datetime.fromisoformat(norm)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt.astimezone(timezone.utc)
+    except Exception:
+        return None
+
+
+class DeleteMessagesPayload(BaseModel):
+    mode: Literal["1h", "24h", "7d", "30d", "all", "custom", "selected"]
+    from_iso: Optional[str] = None
+    to_iso: Optional[str] = None
+    message_ids: Optional[List[int]] = None
+
+
+@app.delete("/api/messages/{message_id}")
+async def delete_single_message(
+    message_id: int,
+    current_user: dict = Depends(require_user),
+):
+    uid = current_user["id"].strip()
+    uid_low = uid.lower()
+    with connect_db() as db:
+        row = db.execute(
+            "SELECT id, conversation_id, sender_id FROM messages WHERE id=?",
+            (message_id,),
+        ).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="Message not found")
+        conv_id = (row["conversation_id"] or "").strip()
+        participants = [p.strip() for p in conv_id.split(":") if p.strip()]
+        if len(participants) != 2 or uid_low not in (participants[0].lower(), participants[1].lower()):
+            raise HTTPException(status_code=403, detail="Cannot delete messages in another user's conversation")
+        db.execute("DELETE FROM messages WHERE id=?", (message_id,))
+    is_saved = participants[0].lower() == uid_low and participants[1].lower() == uid_low
+    recipients = [uid] if is_saved else participants
+    res = {
+        "type": "messages_deleted",
+        "conversation_id": conv_id,
+        "ids": [message_id],
+        "deleted_by": uid,
+    }
+    await send_to_users(recipients, res)
+    return {"ok": True, "deleted_count": 1, "ids": [message_id]}
+
+
+@app.post("/api/conversations/{conversation_id}/messages/delete")
+async def delete_conversation_messages(
+    conversation_id: str,
+    payload: DeleteMessagesPayload,
+    current_user: dict = Depends(require_user),
+):
+    uid = current_user["id"].strip()
+    uid_low = uid.lower()
+    conv_id = conversation_id.strip()
+    participants = [p.strip() for p in conv_id.split(":") if p.strip()]
+    if len(participants) != 2 or uid_low not in (participants[0].lower(), participants[1].lower()):
+        raise HTTPException(status_code=403, detail="Cannot delete messages in another user's conversation")
+    is_saved = participants[0].lower() == uid_low and participants[1].lower() == uid_low
+    now_utc = datetime.now(timezone.utc)
+
+    mode = payload.mode
+    from_dt: Optional[datetime] = None
+    to_dt: Optional[datetime] = None
+    selected_set: set[int] = set()
+
+    if mode == "1h":
+        from_dt = now_utc - timedelta(hours=1)
+    elif mode == "24h":
+        from_dt = now_utc - timedelta(hours=24)
+    elif mode == "7d":
+        from_dt = now_utc - timedelta(days=7)
+    elif mode == "30d":
+        from_dt = now_utc - timedelta(days=30)
+    elif mode == "custom":
+        from_dt = _parse_iso_utc(payload.from_iso, end_of_day=False)
+        to_dt = _parse_iso_utc(payload.to_iso, end_of_day=True)
+        if from_dt is None and to_dt is None:
+            raise HTTPException(status_code=400, detail="Select a valid start or end date")
+        if from_dt and to_dt and from_dt > to_dt:
+            raise HTTPException(status_code=400, detail="Start date must be before end date")
+    elif mode == "selected":
+        selected_set = {int(mid) for mid in (payload.message_ids or []) if isinstance(mid, int) and mid > 0}
+        if not selected_set:
+            raise HTTPException(status_code=400, detail="No messages selected")
+
+    with connect_db() as db:
+        rows = db.execute(
+            "SELECT id, created_at FROM messages WHERE LOWER(conversation_id)=LOWER(?)",
+            (conv_id,),
+        ).fetchall()
+        deleted_ids: list[int] = []
+        for r in rows:
+            mid = int(r["id"])
+            if mode == "all":
+                deleted_ids.append(mid)
+            elif mode == "selected":
+                if mid in selected_set:
+                    deleted_ids.append(mid)
+            else:
+                msg_dt = _parse_iso_utc(r["created_at"])
+                if msg_dt is None:
+                    continue
+                if from_dt and msg_dt < from_dt:
+                    continue
+                if to_dt and msg_dt > to_dt:
+                    continue
+                deleted_ids.append(mid)
+        for i in range(0, len(deleted_ids), 200):
+            chunk = deleted_ids[i : i + 200]
+            placeholders = ",".join(["?"] * len(chunk))
+            db.execute(f"DELETE FROM messages WHERE id IN ({placeholders})", chunk)
+
+    if deleted_ids:
+        recipients = [uid] if is_saved else participants
+        await send_to_users(
+            recipients,
+            {
+                "type": "messages_deleted",
+                "conversation_id": conv_id,
+                "ids": deleted_ids,
+                "deleted_by": uid,
+            },
+        )
+    return {"ok": True, "deleted_count": len(deleted_ids), "ids": deleted_ids}
+
+
 def query_feed_posts(
     limit: int = 20,
     offset: int = 0,

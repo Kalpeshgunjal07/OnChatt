@@ -1016,6 +1016,32 @@ function OnChattMobileApp() {
             }));
             return;
           }
+          if (payload.type === 'messages_deleted' && Array.isArray(payload.ids)) {
+            const meLow = String(currentUserId || '').trim().toLowerCase();
+            const rawConv = String(payload.conversation_id || '');
+            const parts = rawConv.split(':').map((p) => p.trim()).filter(Boolean);
+            const isSelf =
+              parts.length === 2 &&
+              parts[0].toLowerCase() === meLow &&
+              parts[1].toLowerCase() === meLow;
+            const peerKey = isSelf
+              ? currentUserId
+              : parts.length === 2
+                ? parts.find((p) => p.toLowerCase() !== meLow) || rawConv
+                : rawConv;
+            const idSet = new Set(payload.ids.map((x) => String(x)));
+            setConversationsMap((prev) => {
+              const targetKey =
+                Object.keys(prev).find((k) => k.toLowerCase() === String(peerKey).toLowerCase()) ||
+                peerKey;
+              const existing = prev[targetKey];
+              if (!Array.isArray(existing) || existing.length === 0) return prev;
+              const filtered = existing.filter((m) => !idSet.has(String(m.id)));
+              if (filtered.length === existing.length) return prev;
+              return { ...prev, [targetKey]: filtered };
+            });
+            return;
+          }
           if (payload.type === 'counts_update' && Array.isArray(payload.users)) {
             const byId = new Map(
               payload.users
@@ -2475,6 +2501,95 @@ function OnChattMobileApp() {
     [showToast]
   );
 
+  const handleDeleteMessages = useCallback(
+    async (peerId, deletePayload) => {
+      if (!peerId || !currentUserId || !deletePayload?.mode) return;
+      const isSelf =
+        String(peerId).trim().toLowerCase() === String(currentUserId).trim().toLowerCase();
+      const convId = isSelf
+        ? `${currentUserId}:${currentUserId}`
+        : [currentUserId, peerId].sort().join(':');
+      try {
+        const res = await authFetch(
+          `${apiUrl}/api/conversations/${encodeURIComponent(convId)}/messages/delete`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(deletePayload),
+          }
+        );
+        if (!res.ok) {
+          let detail = 'Could not delete messages';
+          try {
+            const err = await res.json();
+            if (err?.detail) detail = String(err.detail);
+          } catch { /* ignore */ }
+          showToast(detail, 'error');
+          return;
+        }
+        const data = await res.json();
+        const deletedIds = new Set((data?.ids || []).map((x) => String(x)));
+        if (deletedIds.size > 0) {
+          setConversationsMap((prev) => ({
+            ...prev,
+            [peerId]: (prev[peerId] || []).filter((m) => !deletedIds.has(String(m.id))),
+          }));
+        }
+        const cnt = Number(data?.deleted_count ?? deletedIds.size);
+        showToast(cnt > 0 ? `Deleted ${cnt} message${cnt === 1 ? '' : 's'}` : 'No messages deleted');
+      } catch {
+        showToast('Could not delete messages. Check your connection.', 'error');
+      }
+    },
+    [apiUrl, authFetch, currentUserId, showToast]
+  );
+
+  const handleToggleBlock = useCallback(
+    async (person, shouldBlock) => {
+      if (!person?.id || !authToken) return;
+      try {
+        const res = await authFetch(`${apiUrl}/api/users/${encodeURIComponent(person.id)}/block`, {
+          method: shouldBlock ? 'POST' : 'DELETE',
+        });
+        if (!res.ok) {
+          showToast(shouldBlock ? 'Could not block user' : 'Could not unblock user', 'error');
+          return;
+        }
+        setContacts((prev) =>
+          prev.map((c) =>
+            String(c.id).toLowerCase() === String(person.id).toLowerCase()
+              ? {
+                  ...c,
+                  is_blocked: Boolean(shouldBlock),
+                  ...(shouldBlock ? { is_following: false, follows_viewer: false, unread: 0 } : {}),
+                }
+              : c
+          )
+        );
+        if (shouldBlock) {
+          setFollowingIds((prev) => {
+            const next = new Set(prev);
+            next.delete(person.id);
+            return next;
+          });
+          setFollowerIds((prev) => {
+            const next = new Set(prev);
+            next.delete(person.id);
+            return next;
+          });
+          setInChatRoom(false);
+          setChatSearchOpen(false);
+          showToast(`Blocked ${person.name || 'user'}`);
+        } else {
+          showToast(`Unblocked ${person.name || 'user'}`);
+        }
+      } catch {
+        showToast('Network error while updating block status', 'error');
+      }
+    },
+    [apiUrl, authFetch, authToken, showToast]
+  );
+
   const handleToggleFollow = useCallback(
     async (targetOrHandle) => {
       const candidate =
@@ -3809,6 +3924,7 @@ function OnChattMobileApp() {
                 draft={draft}
                 theme={theme}
                 isMuted={mutedIds.has(activeContact.id)}
+                isBlocked={Boolean(activeContact.is_blocked)}
                 isPeerTyping={!isActiveSavedMessages && Boolean(typingByPeer[activeContact.id])}
                 isSavedMessages={isActiveSavedMessages}
                 onTypingChange={(isTyping) => {
@@ -3831,6 +3947,9 @@ function OnChattMobileApp() {
                   sendMeme(url, caption, activeContact.id, mediaType, replyContext)
                 }
                 onReactMessage={handleReactMessage}
+                onDeleteMessages={(payload) => handleDeleteMessages(activeContact.id, payload)}
+                onToggleMute={() => toggleMuteContact(activeContact)}
+                onToggleBlock={handleToggleBlock}
                 savedPosts={savedPosts}
                 onToggleSavePost={handleToggleSavePost}
                 onSendMemeToContact={(person, url, mediaType, caption) => {
