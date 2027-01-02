@@ -68,15 +68,37 @@ function decodeUtf8(bytes) {
   return decodeURIComponent(escape(binary));
 }
 
-export async function getOrCreateKeyPair() {
+export async function getOrCreateKeyPair(userId = '') {
+  const cleanId = String(userId || '').trim().toLowerCase();
+  const storageKey = cleanId ? `${KEYPAIR_STORAGE_KEY}_${cleanId}` : KEYPAIR_STORAGE_KEY;
+  const readKey = async (key) =>
+    SecureStore?.getItemAsync
+      ? SecureStore.getItemAsync(key)
+      : AsyncStorage.getItem(key);
+  const writeKey = async (key, value) => {
+    if (SecureStore?.setItemAsync) {
+      await SecureStore.setItemAsync(key, value).catch(() => {});
+    } else {
+      await AsyncStorage.setItem(key, value).catch(() => {});
+    }
+  };
   try {
-    const raw = SecureStore?.getItemAsync
-      ? await SecureStore.getItemAsync(KEYPAIR_STORAGE_KEY)
-      : await AsyncStorage.getItem(KEYPAIR_STORAGE_KEY);
+    const raw = await readKey(storageKey);
     if (raw) {
       const parsed = JSON.parse(raw);
       if (parsed?.publicKey && parsed?.secretKey) {
         return parsed;
+      }
+    }
+    // Preserve existing legacy keypair so upgrading never rotates keys unnecessarily
+    if (storageKey !== KEYPAIR_STORAGE_KEY) {
+      const legacyRaw = await readKey(KEYPAIR_STORAGE_KEY);
+      if (legacyRaw) {
+        const legacyParsed = JSON.parse(legacyRaw);
+        if (legacyParsed?.publicKey && legacyParsed?.secretKey) {
+          await writeKey(storageKey, legacyRaw);
+          return legacyParsed;
+        }
       }
     }
   } catch {
@@ -87,12 +109,7 @@ export async function getOrCreateKeyPair() {
     publicKey: toBase64(kp.publicKey),
     secretKey: toBase64(kp.secretKey),
   };
-  const payload = JSON.stringify(serialized);
-  if (SecureStore?.setItemAsync) {
-    await SecureStore.setItemAsync(KEYPAIR_STORAGE_KEY, payload).catch(() => {});
-  } else {
-    await AsyncStorage.setItem(KEYPAIR_STORAGE_KEY, payload).catch(() => {});
-  }
+  await writeKey(storageKey, JSON.stringify(serialized));
   return serialized;
 }
 
@@ -120,22 +137,23 @@ export function decryptMessageText(payload, theirPublicKeyB64, mySecretKeyB64) {
   if (!isEncryptedPayload(payload)) {
     return payload;
   }
+  // Keep raw ciphertext untouched if keys haven't finished loading yet so we can retry
   if (!theirPublicKeyB64 || !mySecretKeyB64) {
-    return 'Message unavailable';
+    return payload;
   }
   try {
     const rest = payload.slice(E2EE_PREFIX.length);
     const [nonceB64, boxB64] = rest.split(':');
-    if (!nonceB64 || !boxB64) return 'Message unavailable';
+    if (!nonceB64 || !boxB64) return 'Encrypted with an older key';
     const opened = nacl.box.open(
       fromBase64(boxB64),
       fromBase64(nonceB64),
       fromBase64(theirPublicKeyB64),
       fromBase64(mySecretKeyB64)
     );
-    if (!opened) return 'Message unavailable';
+    if (!opened) return 'Encrypted with an older key';
     return decodeUtf8(opened);
   } catch {
-    return 'Message unavailable';
+    return 'Encrypted with an older key';
   }
 }

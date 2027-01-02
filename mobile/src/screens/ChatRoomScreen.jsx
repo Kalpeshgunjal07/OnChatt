@@ -27,6 +27,7 @@ import { ChatMemeExploreModal } from '../components/ChatMemeExploreModal';
 import { FullEmojiPicker } from '../components/FullEmojiPicker';
 import { uploadMediaFile } from '../api/mediaUpload';
 import { FONTS } from '../theme/fonts';
+import { formatLocalMessageTime, parseUtcMs } from '../utils/time';
 import {
   DEFAULT_API_URL,
   isVideoMedia,
@@ -203,7 +204,7 @@ export function ChatRoomScreen({
 
   const formatLastSeen = (lastSeenIso) => {
     if (!lastSeenIso) return 'Last seen recently';
-    const ts = Date.parse(lastSeenIso);
+    const ts = parseUtcMs(lastSeenIso);
     if (Number.isNaN(ts)) return 'Last seen recently';
     const diffSec = Math.max(0, Math.floor((nowTs - ts) / 1000));
     if (diffSec < 60) return 'Last seen just now';
@@ -699,7 +700,7 @@ export function ChatRoomScreen({
                       media_type: isVid ? 'video' : item.media_type,
                       title: item.text || '',
                       author: isMe ? 'You' : contact.name,
-                      time: item.time,
+                      time: formatLocalMessageTime(item.created_at, item.time),
                     });
                     setMemePickerOpen(true);
                   };
@@ -884,7 +885,9 @@ export function ChatRoomScreen({
                         { color: isMe ? theme.bubbleMeText : theme.bubbleThemText },
                       ]}
                     >
-                      {item.text}
+                      {typeof item.text === 'string' && item.text.startsWith('e2ee:v1:')
+                        ? 'Decrypting...'
+                        : item.text}
                     </Text>
                   </Pressable>
                 )}
@@ -906,7 +909,9 @@ export function ChatRoomScreen({
                 )}
 
                 <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4, alignSelf: isMe ? 'flex-end' : 'flex-start', marginTop: 1 }}>
-                  <Text style={[styles.timeText, { color: theme.muted }]}>{item.time}</Text>
+                  <Text style={[styles.timeText, { color: theme.muted }]}>
+                    {formatLocalMessageTime(item.created_at, item.time)}
+                  </Text>
                   {isMe && (
                     <Ionicons
                       name={String(item.id).startsWith('local-') ? 'checkmark' : 'checkmark-done'}

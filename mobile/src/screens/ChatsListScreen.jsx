@@ -18,6 +18,7 @@ import {
 import { StoriesBar } from '../components/StoriesBar';
 import { getChatConnectionMeta, groupStoriesByAuthor } from '../data/followUtils';
 import { DEFAULT_API_URL, CURRENT_USER_ID, isVideoMedia } from '../data/seedData';
+import { formatLocalPreviewTime } from '../utils/time';
 import { FONTS } from '../theme/fonts';
 
 function getPreviewSummary(messages, contact, isTyping = false) {
@@ -36,7 +37,7 @@ function getPreviewSummary(messages, contact, isTyping = false) {
   return {
     text: `${prefix}${body}`,
     isTyping: false,
-    time: last.time || 'Now',
+    time: formatLocalPreviewTime(last.created_at, last.time || 'Now'),
   };
 }
 

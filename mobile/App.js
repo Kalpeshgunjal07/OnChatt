@@ -313,12 +313,13 @@ function OnChattMobileApp() {
   }, [inChatRoom, activeContactId]);
 
   useEffect(() => {
+    if (!authHydrated || !currentUserId) return undefined;
     let active = true;
-    getOrCreateKeyPair().then((kp) => {
+    getOrCreateKeyPair(currentUserId).then((kp) => {
       if (!active || !kp) return;
       setE2eeKeyPair(kp);
-      if (apiUrl && currentUserId && authToken) {
-        fetch(`${apiUrl}/api/users/${currentUserId}/public-key`, {
+      if (apiUrl && authToken) {
+        fetch(`${apiUrl}/api/users/${encodeURIComponent(currentUserId)}/public-key`, {
           method: 'PUT',
           headers: {
             'Content-Type': 'application/json',
@@ -331,7 +332,45 @@ function OnChattMobileApp() {
     return () => {
       active = false;
     };
-  }, [apiUrl, authToken, currentUserId]);
+  }, [apiUrl, authHydrated, authToken, currentUserId]);
+
+  // Retry decrypting any messages that arrived before the keypair or peer public_key loaded
+  useEffect(() => {
+    const mySecret = e2eeKeyPair?.secretKey;
+    if (!mySecret || contacts.length === 0) return undefined;
+    const timer = setTimeout(() => {
+      setConversationsMap((prev) => {
+        let changed = false;
+        const next = { ...prev };
+        Object.entries(prev).forEach(([peerId, list]) => {
+          if (!Array.isArray(list) || list.length === 0) return;
+          const isSelf =
+            String(peerId).toLowerCase() === String(currentUserId || '').toLowerCase();
+          if (isSelf) return;
+          const hasPending = list.some(
+            (m) => typeof m?.text === 'string' && m.text.startsWith('e2ee:v1:')
+          );
+          if (!hasPending) return;
+          const peer = contacts.find(
+            (c) => String(c.id).toLowerCase() === String(peerId).toLowerCase()
+          );
+          if (!peer?.public_key) return;
+          const updatedList = list.map((m) => {
+            if (typeof m?.text !== 'string' || !m.text.startsWith('e2ee:v1:')) return m;
+            const decrypted = decryptMessageText(m.text, peer.public_key, mySecret);
+            if (decrypted !== m.text) {
+              changed = true;
+              return { ...m, text: decrypted };
+            }
+            return m;
+          });
+          next[peerId] = updatedList;
+        });
+        return changed ? next : prev;
+      });
+    }, 0);
+    return () => clearTimeout(timer);
+  }, [contacts, currentUserId, e2eeKeyPair]);
 
   const theme = darkMode ? darkTheme : lightTheme;
 
